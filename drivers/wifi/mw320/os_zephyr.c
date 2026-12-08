@@ -262,44 +262,6 @@ void os_rwlock_delete(os_rw_lock_t *lock)
     os_semaphore_delete(&lock->rw_lock);
 }
 
-/* OSA stubs for SDMMC driver */
-#include "fsl_os_abstraction.h"
-
-void OSA_EnterCritical(uint32_t *sr)
-{
-    *sr = irq_lock();
-}
-
-void OSA_ExitCritical(uint32_t sr)
-{
-    irq_unlock(sr);
-}
-
-osa_status_t OSA_SemaphoreCreate(osa_semaphore_handle_t semaphoreHandle, uint32_t initValue)
-{
-    /* semaphoreHandle points to a buffer of size OSA_SEMAPHORE_HANDLE_SIZE */
-    k_sem_init((struct k_sem *)semaphoreHandle, initValue, 1);
-    return KOSA_StatusSuccess;
-}
-
-osa_status_t OSA_SemaphoreWait(osa_semaphore_handle_t semaphoreHandle, uint32_t millisec)
-{
-    int ret = k_sem_take((struct k_sem *)semaphoreHandle,
-                         millisec == osaWaitForever_c ? K_FOREVER : K_MSEC(millisec));
-    return ret == 0 ? KOSA_StatusSuccess : KOSA_StatusError;
-}
-
-osa_status_t OSA_SemaphorePost(osa_semaphore_handle_t semaphoreHandle)
-{
-    k_sem_give((struct k_sem *)semaphoreHandle);
-    return KOSA_StatusSuccess;
-}
-
-osa_status_t OSA_SemaphoreDestroy(osa_semaphore_handle_t semaphoreHandle)
-{
-    return KOSA_StatusSuccess;
-}
-
 /* Mem */
 void *os_mem_alloc(size_t size) { return k_malloc(size); }
 void *os_mem_calloc(size_t size) { return k_calloc(1, size); }

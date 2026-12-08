@@ -91,6 +91,14 @@
 			status = "okay";
 		};
 
+		sdhc0: sdhc@44002000 {
+			compatible = "nxp,mw320-sdhc";
+			reg = <0x44002000 0x1000>;
+			interrupts = <28 5>;
+			clocks = <&ccu MW320_CLK_SDIO>;
+			status = "okay";
+		};
+
 		uart0: uart@46040000 {
 			compatible = "nxp,mw320-uart";
 			reg = <0x46040000 0x1000>;

@@ -16,7 +16,6 @@ LOG_MODULE_REGISTER(wifi_mw320, LOG_LEVEL_DBG);
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/wifi_mgmt.h>
 
-#include "fsl_sdioc.h"
 #include "wifi_config.h"
 
 #define wifi_scan_result mw320_sdk_wifi_scan_result
@@ -430,10 +429,6 @@ static bool wifi_mw320_is_ip_or_ipv6(const uint8_t* buffer) {
 static int wifi_mw320_init(const struct device* dev) {
     int ret;
 
-    /* Temporary bridge for SDK fsl_clock.c until SDHC driver replaces it. */
-    extern volatile uint32_t g_mainXtalFreq;
-    g_mainXtalFreq = 38400000U;
-
     void* fw_ptr = wifi_mw320_get_fw_ptr();
     if (!fw_ptr) {
         LOG_ERR("wifi_mw320_get_fw_ptr returned NULL");
@@ -452,14 +447,7 @@ static int wifi_mw320_init(const struct device* dev) {
         return -ENODEV;
     }
 
-    /* Connect SDIO Interrupt for the WiFi driver */
-    extern void SDIO_DriverIRQHandler(void);
-    IRQ_CONNECT(28 /* SDIO_IRQn */, 5, SDIO_DriverIRQHandler, NULL, 0);
-    irq_enable(28);
-
     /* Initialize WIFI Driver */
-    LOG_INF("SDIOC_GetPresentStatus = 0x%08x", SDIOC_GetPresentStatus(SDIOC));
-
     wifi_register_wrapper_net_is_ip_or_ipv6_callback(wifi_mw320_is_ip_or_ipv6);
     wifi_register_data_input_callback(wifi_mw320_data_input_callback);
 

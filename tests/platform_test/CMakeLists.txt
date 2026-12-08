@@ -19,6 +19,7 @@ target_sources(app PRIVATE
     src/test_gpio.c
     src/test_pinctrl.c
     src/test_retained_mem.c
+    src/test_sdhc.c
     src/test_uart.c
     src/test_wdt.c
 )

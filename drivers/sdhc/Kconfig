@@ -1,0 +1,8 @@
+config SDHC_MW320
+	bool "NXP 88MW320 SDHC/SDIO host controller driver"
+	default y
+	depends on SDHC
+	depends on DT_HAS_NXP_MW320_SDHC_ENABLED
+	select EVENTS
+	help
+	  Enable driver for the NXP 88MW320 SDIO host controller (SDIOC).

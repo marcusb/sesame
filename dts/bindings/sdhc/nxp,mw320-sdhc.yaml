@@ -1,0 +1,13 @@
+description: NXP 88MW320 SDIO Host Controller (SDIOC)
+
+compatible: "nxp,mw320-sdhc"
+
+include: sdhc.yaml
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
+  clocks:
+    required: true
