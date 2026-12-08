@@ -1,0 +1,17 @@
+description: NXP MW320 GPIO parent controller
+
+compatible: "nxp,mw320-gpio-ctrl"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
+  clocks:
+    required: true
+  "#address-cells":
+    const: 1
+  "#size-cells":
+    const: 0

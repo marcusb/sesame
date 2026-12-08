@@ -9,7 +9,6 @@ if(CONFIG_SOC_88MW320)
     zephyr_library_sources(
         ${MW320_SDK_DIR}/devices/88MW320/system_88MW320.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_common.c
-        ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_gpio.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_uart.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_clock.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_power.c
