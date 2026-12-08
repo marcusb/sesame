@@ -7,10 +7,8 @@ endif()
 
 if(CONFIG_SOC_88MW320)
     zephyr_library_sources(
-        ${MW320_SDK_DIR}/devices/88MW320/system_88MW320.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_common.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_clock.c
-        ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_power.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_flashc.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_qspi.c
         ${MW320_SDK_DIR}/components/flash/mflash/mw320/mflash_drv.c
@@ -31,7 +29,6 @@ zephyr_include_directories(
 if(NOT CONFIG_BOARD_MARVELL_MW302_RAM)
 zephyr_code_relocate(FILES 
     ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_clock.c
-    ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_power.c
     ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_flashc.c
     ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_qspi.c
     ${MW320_SDK_DIR}/components/flash/mflash/mw320/mflash_drv.c

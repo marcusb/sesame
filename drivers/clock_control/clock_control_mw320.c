@@ -3,50 +3,267 @@
 #include <dt-bindings/clock/mw320-clock.h>
 #include <errno.h>
 #include <stdint.h>
+#include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 
-#include "fsl_clock.h"
+#include "mw320_soc_regs.h"
 
 LOG_MODULE_REGISTER(clock_control_mw320, CONFIG_CLOCK_CONTROL_LOG_LEVEL);
+
+#define MW320_RC32M_FREQ_HZ 32000000U
+#define MW320_XTAL32K_FREQ_HZ 32768U
+#define MW320_RC32K_FREQ_HZ 32000U
+
+/* UART fractional divider register fields */
+#define UART_DIV_DENOM_MASK 0x7FFU
+#define UART_DIV_NOM_SHIFT 11U
+#define UART_DIV_NOM_MASK 0xFFF800U
+
+/* WDT divider bitfields in PMU_PERI2_CLK_DIV */
+#define WDT_DIV_5_3_SHIFT 4U
+#define WDT_DIV_5_3_MASK 0x70U
+#define WDT_DIV_1_0_SHIFT 24U
+#define WDT_DIV_1_0_MASK 0x3000000U
+#define WDT_DIV_2_2_SHIFT 28U
+#define WDT_DIV_2_2_MASK 0x10000000U
+
+struct mw320_clk_gate {
+    uint16_t reg_off;
+    uint8_t bit;
+    bool active_low;
+    bool valid;
+};
 
 struct mw320_clock_config {
     uintptr_t base;
     uint32_t xtal_hz;
 };
 
-static const clock_ip_name_t mw320_clock_gates[MW320_CLK_MAX] = {
-    [MW320_CLK_UART0] = kCLOCK_Uart0,
-    [MW320_CLK_UART1] = kCLOCK_Uart1,
-    [MW320_CLK_UART2] = kCLOCK_Uart2,
-    [MW320_CLK_GPIO] = kCLOCK_Gpio,
-    [MW320_CLK_WDT] = kCLOCK_Wdt,
-    [MW320_CLK_RTC] = kCLOCK_Rtc,
-    [MW320_CLK_QSPI] = kCLOCK_Qspi,
-    [MW320_CLK_I2C0] = kCLOCK_I2c0,
-    [MW320_CLK_I2C1] = kCLOCK_I2c1,
-    [MW320_CLK_I2C2] = kCLOCK_I2c2,
-    [MW320_CLK_SSP0] = kCLOCK_Ssp0,
-    [MW320_CLK_SSP1] = kCLOCK_Ssp1,
-    [MW320_CLK_SSP2] = kCLOCK_Ssp2,
-    [MW320_CLK_GPT0] = kCLOCK_Gpt0,
-    [MW320_CLK_GPT1] = kCLOCK_Gpt1,
-    [MW320_CLK_GPT2] = kCLOCK_Gpt2,
-    [MW320_CLK_GPT3] = kCLOCK_Gpt3,
-    [MW320_CLK_DMA] = kCLOCK_Dma,
-    [MW320_CLK_SDIO] = kCLOCK_Sdio,
-    [MW320_CLK_APB0] = kCLOCK_IpInvalid,
-    [MW320_CLK_APB1] = kCLOCK_IpInvalid,
-    [MW320_CLK_CORE] = kCLOCK_IpInvalid,
+static const struct mw320_clk_gate mw320_clock_gates[MW320_CLK_MAX] = {
+    [MW320_CLK_UART0] = {MW320_PMU_PERI_CLK_EN_OFF, 5U, true, true},
+    [MW320_CLK_UART1] = {MW320_PMU_PERI_CLK_EN_OFF, 6U, true, true},
+    [MW320_CLK_UART2] = {MW320_PMU_PERI_CLK_EN_OFF, 15U, true, true},
+    [MW320_CLK_GPIO] = {MW320_PMU_PERI_CLK_EN_OFF, 4U, true, true},
+    [MW320_CLK_WDT] = {MW320_PMU_PERI_CLK_EN_OFF, 23U, true, true},
+    [MW320_CLK_RTC] = {MW320_PMU_AON_CLK_CTRL_OFF, 4U, true, true},
+    [MW320_CLK_QSPI] = {MW320_PMU_PERI_CLK_EN_OFF, 1U, true, true},
+    [MW320_CLK_I2C0] = {MW320_PMU_PERI_CLK_EN_OFF, 7U, true, true},
+    [MW320_CLK_I2C1] = {MW320_PMU_PERI_CLK_EN_OFF, 19U, true, true},
+    [MW320_CLK_I2C2] = {MW320_PMU_PERI_CLK_EN_OFF, 20U, true, true},
+    [MW320_CLK_SSP0] = {MW320_PMU_PERI_CLK_EN_OFF, 8U, true, true},
+    [MW320_CLK_SSP1] = {MW320_PMU_PERI_CLK_EN_OFF, 9U, true, true},
+    [MW320_CLK_SSP2] = {MW320_PMU_PERI_CLK_EN_OFF, 17U, true, true},
+    [MW320_CLK_GPT0] = {MW320_PMU_PERI_CLK_EN_OFF, 10U, true, true},
+    [MW320_CLK_GPT1] = {MW320_PMU_PERI_CLK_EN_OFF, 11U, true, true},
+    [MW320_CLK_GPT2] = {MW320_PMU_PERI_CLK_EN_OFF, 21U, true, true},
+    [MW320_CLK_GPT3] = {MW320_PMU_PERI_CLK_EN_OFF, 22U, true, true},
+    [MW320_CLK_DMA] = {MW320_PMU_AON_CLK_CTRL_OFF, 6U, true, true},
+    [MW320_CLK_SDIO] = {MW320_PMU_PERI_CLK_EN_OFF, 25U, true, true},
+    [MW320_CLK_APB0] = {0U, 0U, false, false},
+    [MW320_CLK_APB1] = {0U, 0U, false, false},
+    [MW320_CLK_CORE] = {0U, 0U, false, false},
 };
+
+static inline void pmu_set_gate(uintptr_t base, uint16_t reg_off, uint8_t bit,
+                                bool active_low, bool enable) {
+    uint32_t val = sys_read32(base + reg_off);
+    bool set_high = active_low ? !enable : enable;
+    if (set_high) {
+        val |= BIT(bit);
+    } else {
+        val &= ~BIT(bit);
+    }
+    sys_write32(val, base + reg_off);
+}
+
+static uint32_t mw320_get_rc32m_freq(void) {
+    uint32_t clk = sys_read32(MW320_RC32M_BASE + MW320_RC32_CLK_OFF);
+    return ((clk & MW320_RC32_CLK_REF_SEL) != 0U) ? MW320_RC32M_FREQ_HZ
+                                                  : (MW320_RC32M_FREQ_HZ / 2U);
+}
+
+static uint32_t mw320_get_sfll_freq(const struct mw320_clock_config* cfg) {
+    if ((sys_read32(cfg->base + MW320_PMU_CLK_RDY_OFF) &
+         MW320_PMU_CLK_RDY_PLL_CLK) == 0U) {
+        return 0U;
+    }
+
+    uint32_t ctrl0 = sys_read32(cfg->base + MW320_PMU_SFLL_CTRL0_OFF);
+    uint32_t ctrl1 = sys_read32(cfg->base + MW320_PMU_SFLL_CTRL1_OFF);
+
+    uint32_t src_freq = ((ctrl0 & MW320_PMU_SFLL_REFCLK_SEL_MASK) == 0U)
+                            ? mw320_get_rc32m_freq()
+                            : cfg->xtal_hz;
+    uint32_t fbdiv =
+        (ctrl0 & MW320_PMU_SFLL_FBDIV_MASK) >> MW320_PMU_SFLL_FBDIV_SHIFT;
+    uint32_t refdiv =
+        (ctrl1 & MW320_PMU_SFLL_REFDIV_MASK) >> MW320_PMU_SFLL_REFDIV_SHIFT;
+    uint32_t postdiv =
+        (ctrl1 & MW320_PMU_SFLL_DIV_SEL_MASK) >> MW320_PMU_SFLL_DIV_SEL_SHIFT;
+
+    if (refdiv == 0U) {
+        return 0U;
+    }
+
+    uint64_t freq = (uint64_t)src_freq * (uint64_t)fbdiv * 2ULL;
+    freq >>= postdiv;
+    freq /= refdiv;
+    return (uint32_t)freq;
+}
+
+static uint32_t mw320_get_sys_clk_freq(const struct mw320_clock_config* cfg) {
+    uint32_t src = sys_read32(cfg->base + MW320_PMU_CLK_SRC_OFF) &
+                   MW320_PMU_CLK_SRC_SYS_SEL_MASK;
+
+    switch (src) {
+        case MW320_PMU_SYS_CLK_SFLL:
+            return mw320_get_sfll_freq(cfg);
+        case MW320_PMU_SYS_CLK_RC32M_1:
+        case MW320_PMU_SYS_CLK_RC32M_3:
+            return mw320_get_rc32m_freq();
+        case MW320_PMU_SYS_CLK_MAINXTAL:
+            return cfg->xtal_hz;
+        default:
+            return 0U;
+    }
+}
+
+static uint32_t mw320_get_core_freq(const struct mw320_clock_config* cfg) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t div = sys_read32(cfg->base + MW320_PMU_CORE_CLK_DIV_OFF) & 0x3FU;
+    if (div == 0U) {
+        div = 1U;
+    }
+    return freq / div;
+}
+
+static uint32_t mw320_get_apb_freq(const struct mw320_clock_config* cfg,
+                                   uint32_t inst) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t aon = sys_read32(cfg->base + MW320_PMU_AON_CLK_CTRL_OFF);
+    uint32_t shift = (inst == 0U) ? MW320_PMU_AON_APB0_DIV_SHIFT
+                                  : MW320_PMU_AON_APB1_DIV_SHIFT;
+    uint32_t div = (aon >> shift) & 0x3U;
+    return freq >> div;
+}
+
+static uint32_t mw320_get_uart_freq(const struct mw320_clock_config* cfg,
+                                    uint32_t inst) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t sel = sys_read32(cfg->base + MW320_PMU_UART_CLK_SEL_OFF);
+    uint32_t div_reg = ((sel & BIT(inst)) == 0U)
+                           ? sys_read32(cfg->base + MW320_PMU_UART_SLOW_DIV_OFF)
+                           : sys_read32(cfg->base + MW320_PMU_UART_FAST_DIV_OFF);
+    uint32_t nom = (div_reg & UART_DIV_NOM_MASK) >> UART_DIV_NOM_SHIFT;
+    uint32_t denom = div_reg & UART_DIV_DENOM_MASK;
+
+    if (nom == 0U) {
+        return 0U;
+    }
+
+    return (uint32_t)(((uint64_t)freq * (uint64_t)denom) / (uint64_t)nom);
+}
+
+static uint32_t mw320_get_wdt_freq(const struct mw320_clock_config* cfg) {
+    uint32_t freq = mw320_get_apb_freq(cfg, 1U);
+    uint32_t reg = sys_read32(cfg->base + MW320_PMU_PERI2_CLK_DIV_OFF);
+    uint32_t div53 = (reg & WDT_DIV_5_3_MASK) >> WDT_DIV_5_3_SHIFT;
+    uint32_t div22 = (reg & WDT_DIV_2_2_MASK) >> WDT_DIV_2_2_SHIFT;
+    uint32_t div10 = (reg & WDT_DIV_1_0_MASK) >> WDT_DIV_1_0_SHIFT;
+    uint32_t div = (div53 << 3U) | (div22 << 2U) | div10;
+    return freq >> div;
+}
+
+static uint32_t mw320_get_rtc_freq(const struct mw320_clock_config* cfg) {
+    uint32_t aon = sys_read32(cfg->base + MW320_PMU_AON_CLK_CTRL_OFF);
+    return ((aon & MW320_PMU_AON_RTC_XTAL32K_SEL) != 0U) ? MW320_XTAL32K_FREQ_HZ
+                                                         : MW320_RC32K_FREQ_HZ;
+}
+
+static uint32_t mw320_get_qspi_freq(const struct mw320_clock_config* cfg) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t div =
+        (sys_read32(cfg->base + MW320_PMU_PERI1_CLK_DIV_OFF) >> 8U) & 0x7U;
+    if (div == 0U) {
+        div = 1U;
+    }
+    return freq / div;
+}
+
+static uint32_t mw320_get_i2c_freq(const struct mw320_clock_config* cfg) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t div =
+        (sys_read32(cfg->base + MW320_PMU_PERI2_CLK_DIV_OFF) >> 20U) & 0x3U;
+    if (div == 0U) {
+        div = 1U;
+    }
+    return freq / div;
+}
+
+static uint32_t mw320_get_sdio_freq(const struct mw320_clock_config* cfg) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t div =
+        (sys_read32(cfg->base + MW320_PMU_PERI0_CLK_DIV_OFF) >> 16U) & 0xFU;
+    if (div == 0U) {
+        div = 1U;
+    }
+    return freq / div;
+}
+
+static uint32_t mw320_get_ssp_freq(const struct mw320_clock_config* cfg,
+                                   uint32_t inst) {
+    uint32_t freq = mw320_get_sys_clk_freq(cfg);
+    uint32_t div =
+        (sys_read32(cfg->base + MW320_PMU_PERI0_CLK_DIV_OFF) >> (5U * inst)) &
+        0x1FU;
+    if (div == 0U) {
+        div = 1U;
+    }
+    return freq / div;
+}
+
+static uint32_t mw320_get_gpt_freq(const struct mw320_clock_config* cfg,
+                                   uint32_t inst) {
+    uint32_t reg_off = MW320_PMU_GPT0_CTRL_OFF + (inst * 4U);
+    uint32_t reg = sys_read32(cfg->base + reg_off);
+    uint32_t div;
+
+    if (inst < 3U) {
+        div = reg & 0x3FU;
+    } else {
+        uint32_t peri2 = sys_read32(cfg->base + MW320_PMU_PERI2_CLK_DIV_OFF);
+        div = (((peri2 >> 11U) & 0x7U) << 3U) | ((peri2 >> 8U) & 0x7U);
+    }
+    if (div == 0U) {
+        div = 1U;
+    }
+
+    uint32_t sel = (reg >> 7U) & 0xFU;
+    switch (sel) {
+        case 0x0U:
+            return mw320_get_sys_clk_freq(cfg) / div;
+        case 0x2U:
+            return MW320_RC32K_FREQ_HZ;
+        case 0x3U:
+            return MW320_XTAL32K_FREQ_HZ;
+        case 0x8U:
+            return mw320_get_rc32m_freq() / div;
+        case 0xCU:
+            return cfg->xtal_hz / div;
+        default:
+            return 0U;
+    }
+}
 
 static int clock_control_mw320_on(const struct device* dev,
                                   clock_control_subsys_t sys) {
-    ARG_UNUSED(dev);
+    const struct mw320_clock_config* cfg = dev->config;
     uintptr_t id = (uintptr_t)sys;
     unsigned int key;
 
@@ -55,10 +272,17 @@ static int clock_control_mw320_on(const struct device* dev,
     }
 
     if (id == MW320_CLK_RTC) {
-        CLOCK_EnableXtal32K(kCLOCK_Osc32k_Internal);
+        uint32_t x32 = sys_read32(cfg->base + MW320_PMU_XTAL32K_CTRL_OFF);
+        x32 = (x32 & ~MW320_PMU_XTAL32K_EXT_OSC_EN) | MW320_PMU_XTAL32K_EN;
+        sys_write32(x32, cfg->base + MW320_PMU_XTAL32K_CTRL_OFF);
+        while ((sys_read32(cfg->base + MW320_PMU_CLK_RDY_OFF) &
+                MW320_PMU_CLK_RDY_X32K) == 0U) {
+        }
+
         key = irq_lock();
-        CLOCK_AttachClk(kXTAL32K_to_RTC);
-        CLOCK_EnableClock(kCLOCK_Rtc);
+        uint32_t aon = sys_read32(cfg->base + MW320_PMU_AON_CLK_CTRL_OFF);
+        aon = (aon | MW320_PMU_AON_RTC_XTAL32K_SEL) & ~MW320_PMU_AON_RTC_GATE;
+        sys_write32(aon, cfg->base + MW320_PMU_AON_CLK_CTRL_OFF);
         irq_unlock(key);
         return 0;
     }
@@ -67,35 +291,47 @@ static int clock_control_mw320_on(const struct device* dev,
 
     switch (id) {
         case MW320_CLK_UART0:
-            CLOCK_EnableClock(kCLOCK_Uart0);
-            CLOCK_SetUartClkDiv(kCLOCK_DivUartFast, 2U, 1U);
-            CLOCK_AttachClk(kSYS_CLK_to_FAST_UART0);
+            pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 5U, true, true);
+            sys_write32((2U << UART_DIV_NOM_SHIFT) | 1U,
+                        cfg->base + MW320_PMU_UART_FAST_DIV_OFF);
+            sys_write32(
+                sys_read32(cfg->base + MW320_PMU_UART_CLK_SEL_OFF) | BIT(0),
+                cfg->base + MW320_PMU_UART_CLK_SEL_OFF);
             break;
         case MW320_CLK_UART1:
-            CLOCK_EnableClock(kCLOCK_Uart1);
-            CLOCK_SetUartClkDiv(kCLOCK_DivUartSlow, 2U, 1U);
-            CLOCK_AttachClk(kSYS_CLK_to_SLOW_UART1);
+            pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 6U, true, true);
+            sys_write32((2U << UART_DIV_NOM_SHIFT) | 1U,
+                        cfg->base + MW320_PMU_UART_SLOW_DIV_OFF);
+            sys_write32(
+                sys_read32(cfg->base + MW320_PMU_UART_CLK_SEL_OFF) & ~BIT(1),
+                cfg->base + MW320_PMU_UART_CLK_SEL_OFF);
             irq_unlock(key);
             /* Delay for slow UART1 clock stabilization */
             for (volatile int i = 0; i < 50000; i++) {
             }
             return 0;
         case MW320_CLK_UART2:
-            CLOCK_EnableClock(kCLOCK_Uart2);
-            CLOCK_SetUartClkDiv(kCLOCK_DivUartSlow, 2U, 1U);
-            CLOCK_AttachClk(kSYS_CLK_to_SLOW_UART2);
+            pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 15U, true, true);
+            sys_write32((2U << UART_DIV_NOM_SHIFT) | 1U,
+                        cfg->base + MW320_PMU_UART_SLOW_DIV_OFF);
+            sys_write32(
+                sys_read32(cfg->base + MW320_PMU_UART_CLK_SEL_OFF) & ~BIT(2),
+                cfg->base + MW320_PMU_UART_CLK_SEL_OFF);
             break;
         case MW320_CLK_SDIO:
-            CLOCK_EnableClock(kCLOCK_SdioAhb);
-            CLOCK_EnableClock(kCLOCK_Sdio);
+            pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 31U, true, true);
+            pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 25U, true, true);
             break;
         case MW320_CLK_APB0:
         case MW320_CLK_APB1:
         case MW320_CLK_CORE:
             break;
-        default:
-            CLOCK_EnableClock(mw320_clock_gates[id]);
+        default: {
+            const struct mw320_clk_gate* gate = &mw320_clock_gates[id];
+            pmu_set_gate(cfg->base, gate->reg_off, gate->bit, gate->active_low,
+                         true);
             break;
+        }
     }
 
     irq_unlock(key);
@@ -104,7 +340,7 @@ static int clock_control_mw320_on(const struct device* dev,
 
 static int clock_control_mw320_off(const struct device* dev,
                                    clock_control_subsys_t sys) {
-    ARG_UNUSED(dev);
+    const struct mw320_clock_config* cfg = dev->config;
     uintptr_t id = (uintptr_t)sys;
     unsigned int key;
 
@@ -112,18 +348,19 @@ static int clock_control_mw320_off(const struct device* dev,
         return -EINVAL;
     }
 
-    if ((id == MW320_CLK_APB0) || (id == MW320_CLK_APB1) ||
-        (id == MW320_CLK_CORE)) {
+    if (!mw320_clock_gates[id].valid) {
         return -ENOTSUP;
     }
 
     key = irq_lock();
 
     if (id == MW320_CLK_SDIO) {
-        CLOCK_DisableClock(kCLOCK_Sdio);
-        CLOCK_DisableClock(kCLOCK_SdioAhb);
+        pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 25U, true, false);
+        pmu_set_gate(cfg->base, MW320_PMU_PERI_CLK_EN_OFF, 31U, true, false);
     } else {
-        CLOCK_DisableClock(mw320_clock_gates[id]);
+        const struct mw320_clk_gate* gate = &mw320_clock_gates[id];
+        pmu_set_gate(cfg->base, gate->reg_off, gate->bit, gate->active_low,
+                     false);
     }
 
     irq_unlock(key);
@@ -132,32 +369,28 @@ static int clock_control_mw320_off(const struct device* dev,
 
 static enum clock_control_status clock_control_mw320_get_status(
     const struct device* dev, clock_control_subsys_t sys) {
-    ARG_UNUSED(dev);
+    const struct mw320_clock_config* cfg = dev->config;
     uintptr_t id = (uintptr_t)sys;
-    clock_ip_name_t ip;
 
     if (id >= MW320_CLK_MAX) {
         return CLOCK_CONTROL_STATUS_UNKNOWN;
     }
 
-    ip = mw320_clock_gates[id];
-    if (ip == kCLOCK_IpInvalid) {
+    const struct mw320_clk_gate* gate = &mw320_clock_gates[id];
+    if (!gate->valid) {
         return CLOCK_CONTROL_STATUS_ON;
     }
 
-    uint32_t pos = CLK_OP_POS(ip);
-    uint32_t mask = CLK_OP_MASK(ip);
-    uint32_t enabled_val = CLK_OP_VALUE(ip);
-    uint32_t cur = (CLK_OP_REG(ip) >> pos) & mask;
-
-    return (cur == enabled_val) ? CLOCK_CONTROL_STATUS_ON
-                                : CLOCK_CONTROL_STATUS_OFF;
+    uint32_t reg = sys_read32(cfg->base + gate->reg_off);
+    bool bit_set = (reg & BIT(gate->bit)) != 0U;
+    bool enabled = gate->active_low ? !bit_set : bit_set;
+    return enabled ? CLOCK_CONTROL_STATUS_ON : CLOCK_CONTROL_STATUS_OFF;
 }
 
 static int clock_control_mw320_get_rate(const struct device* dev,
                                         clock_control_subsys_t sys,
                                         uint32_t* rate) {
-    ARG_UNUSED(dev);
+    const struct mw320_clock_config* cfg = dev->config;
     uintptr_t id = (uintptr_t)sys;
 
     if (rate == NULL) {
@@ -166,62 +399,62 @@ static int clock_control_mw320_get_rate(const struct device* dev,
 
     switch (id) {
         case MW320_CLK_UART0:
-            *rate = CLOCK_GetUartClkFreq(0U);
+            *rate = mw320_get_uart_freq(cfg, 0U);
             return 0;
         case MW320_CLK_UART1:
-            *rate = CLOCK_GetUartClkFreq(1U);
+            *rate = mw320_get_uart_freq(cfg, 1U);
             return 0;
         case MW320_CLK_UART2:
-            *rate = CLOCK_GetUartClkFreq(2U);
+            *rate = mw320_get_uart_freq(cfg, 2U);
             return 0;
         case MW320_CLK_GPIO:
         case MW320_CLK_APB0:
-            *rate = CLOCK_GetApbFreq(0U);
+            *rate = mw320_get_apb_freq(cfg, 0U);
             return 0;
         case MW320_CLK_APB1:
-            *rate = CLOCK_GetApbFreq(1U);
+            *rate = mw320_get_apb_freq(cfg, 1U);
             return 0;
         case MW320_CLK_WDT:
-            *rate = CLOCK_GetWdtClkFreq();
+            *rate = mw320_get_wdt_freq(cfg);
             return 0;
         case MW320_CLK_RTC:
-            *rate = CLOCK_GetRtcClkFreq();
+            *rate = mw320_get_rtc_freq(cfg);
             return 0;
         case MW320_CLK_QSPI:
-            *rate = CLOCK_GetQspiClkFreq();
+            *rate = mw320_get_qspi_freq(cfg);
             return 0;
         case MW320_CLK_I2C0:
         case MW320_CLK_I2C1:
         case MW320_CLK_I2C2:
-            *rate = CLOCK_GetI2cClkFreq();
+            *rate = mw320_get_i2c_freq(cfg);
             return 0;
         case MW320_CLK_SSP0:
-            *rate = CLOCK_GetSspClkFreq(0U);
+            *rate = mw320_get_ssp_freq(cfg, 0U);
             return 0;
         case MW320_CLK_SSP1:
-            *rate = CLOCK_GetSspClkFreq(1U);
+            *rate = mw320_get_ssp_freq(cfg, 1U);
             return 0;
         case MW320_CLK_SSP2:
-            *rate = CLOCK_GetSspClkFreq(2U);
+            *rate = mw320_get_ssp_freq(cfg, 2U);
             return 0;
         case MW320_CLK_GPT0:
-            *rate = CLOCK_GetGptClkFreq(0U);
+            *rate = mw320_get_gpt_freq(cfg, 0U);
             return 0;
         case MW320_CLK_GPT1:
-            *rate = CLOCK_GetGptClkFreq(1U);
+            *rate = mw320_get_gpt_freq(cfg, 1U);
             return 0;
         case MW320_CLK_GPT2:
-            *rate = CLOCK_GetGptClkFreq(2U);
+            *rate = mw320_get_gpt_freq(cfg, 2U);
             return 0;
         case MW320_CLK_GPT3:
-            *rate = CLOCK_GetGptClkFreq(3U);
+            *rate = mw320_get_gpt_freq(cfg, 3U);
             return 0;
         case MW320_CLK_DMA:
         case MW320_CLK_CORE:
-            *rate = CLOCK_GetCoreBusFreq();
+            *rate = mw320_get_core_freq(cfg);
             return 0;
         case MW320_CLK_SDIO:
-            *rate = CLOCK_GetSdioClkFreq();
+            *rate = mw320_get_sdio_freq(cfg);
             return 0;
         default:
             return -EINVAL;
@@ -231,7 +464,7 @@ static int clock_control_mw320_get_rate(const struct device* dev,
 static int clock_control_mw320_set_rate(const struct device* dev,
                                         clock_control_subsys_t sys,
                                         clock_control_subsys_rate_t rate) {
-    ARG_UNUSED(dev);
+    const struct mw320_clock_config* cfg = dev->config;
     uintptr_t id = (uintptr_t)sys;
     uint32_t target_hz = (uint32_t)(uintptr_t)rate;
 
@@ -240,7 +473,7 @@ static int clock_control_mw320_set_rate(const struct device* dev,
             return -EINVAL;
         }
 
-        uint32_t apb_freq = CLOCK_GetApbFreq(1U);
+        uint32_t apb_freq = mw320_get_apb_freq(cfg, 1U);
         if (apb_freq == 0U) {
             return -EIO;
         }
@@ -251,7 +484,38 @@ static int clock_control_mw320_set_rate(const struct device* dev,
         }
 
         unsigned int key = irq_lock();
-        CLOCK_SetClkDiv(kCLOCK_DivWdt, clk_div);
+        uint32_t reg = sys_read32(cfg->base + MW320_PMU_PERI2_CLK_DIV_OFF);
+        reg &= ~(WDT_DIV_5_3_MASK | WDT_DIV_2_2_MASK | WDT_DIV_1_0_MASK);
+        reg |= (((clk_div >> 3U) << WDT_DIV_5_3_SHIFT) & WDT_DIV_5_3_MASK) |
+               ((((clk_div >> 2U) & 1U) << WDT_DIV_2_2_SHIFT) &
+                WDT_DIV_2_2_MASK) |
+               (((clk_div & 3U) << WDT_DIV_1_0_SHIFT) & WDT_DIV_1_0_MASK);
+        sys_write32(reg, cfg->base + MW320_PMU_PERI2_CLK_DIV_OFF);
+        irq_unlock(key);
+        return 0;
+    }
+
+    if (id == MW320_CLK_SDIO) {
+        if (target_hz == 0U) {
+            return -EINVAL;
+        }
+
+        uint32_t sys_freq = mw320_get_sys_clk_freq(cfg);
+        if (sys_freq == 0U) {
+            return -EIO;
+        }
+
+        uint32_t div = (sys_freq + target_hz - 1U) / target_hz;
+        if (div < 1U) {
+            div = 1U;
+        } else if (div > 0xFU) {
+            div = 0xFU;
+        }
+
+        unsigned int key = irq_lock();
+        uint32_t reg = sys_read32(cfg->base + MW320_PMU_PERI0_CLK_DIV_OFF);
+        reg = (reg & ~(0xFUL << 16U)) | ((div & 0xFU) << 16U);
+        sys_write32(reg, cfg->base + MW320_PMU_PERI0_CLK_DIV_OFF);
         irq_unlock(key);
         return 0;
     }
@@ -260,9 +524,7 @@ static int clock_control_mw320_set_rate(const struct device* dev,
 }
 
 static int clock_control_mw320_init(const struct device* dev) {
-    const struct mw320_clock_config* cfg = dev->config;
-
-    CLOCK_SetMainXtalFreq(cfg->xtal_hz);
+    ARG_UNUSED(dev);
     return 0;
 }
 
