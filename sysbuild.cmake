@@ -26,7 +26,4 @@ if(SB_CONFIG_BUILD_PLATFORM_TEST AND NOT TARGET platform_test)
     BOARD       genie_idcm_ram/88mw320/cpu0
     BUILD_ONLY  TRUE
   )
-  if(TARGET sesame)
-    add_dependencies(platform_test sesame)
-  endif()
 endif()
