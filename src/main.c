@@ -16,9 +16,6 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_DBG);
 #include "controller.h"
 #include "leds.h"
 #include "matter_endpoints.h"
-#ifdef CONFIG_SOC_88MW320
-#include "mflash_drv.h"
-#endif
 #include "mqtt.h"
 #ifdef CONFIG_SOC_88MW320
 #include "mw_watchdog.h"
