@@ -1,16 +1,17 @@
 #include <zephyr/device.h>
+#include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/irq.h>
 #include <string.h>
 #include "fsl_uart.h"
-#include "fsl_clock.h"
-
-#include <zephyr/drivers/pinctrl.h>
 
 #define DT_DRV_COMPAT nxp_mw320_uart
 
 struct uart_mw320_config {
     UART_Type *base;
+    const struct device *clock_dev;
+    clock_control_subsys_t clock_subsys;
     const struct pinctrl_dev_config *pincfg;
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
     uart_irq_config_func_t irq_config_func;
@@ -157,13 +158,15 @@ static int uart_mw320_configure(const struct device *dev, const struct uart_conf
     const struct uart_mw320_config *config = dev->config;
     uart_config_t uart_cfg;
     uint32_t uart_freq = 0;
+    int err;
 
-    if (config->base == UART0) {
-        uart_freq = CLOCK_GetUartClkFreq(0);
-    } else if (config->base == UART1) {
-        uart_freq = CLOCK_GetUartClkFreq(1);
-    } else if (config->base == UART2) {
-        uart_freq = CLOCK_GetUartClkFreq(2);
+    if (!device_is_ready(config->clock_dev)) {
+        return -ENODEV;
+    }
+
+    err = clock_control_get_rate(config->clock_dev, config->clock_subsys, &uart_freq);
+    if (err < 0) {
+        return err;
     }
 
     UART_GetDefaultConfig(&uart_cfg);
@@ -261,18 +264,19 @@ static int uart_mw320_init(const struct device *dev)
         return err;
     }
 
+    if (!device_is_ready(config->clock_dev)) {
+        return -ENODEV;
+    }
+
+    err = clock_control_on(config->clock_dev, config->clock_subsys);
+    if (err < 0) {
+        return err;
+    }
+
     uint32_t uart_freq = 0;
-    if (config->base == UART0) { // UART0
-        CLOCK_EnableClock(kCLOCK_Uart0);
-        CLOCK_SetUartClkDiv(kCLOCK_DivUartFast, 2U, 1U);
-        CLOCK_AttachClk(kSYS_CLK_to_FAST_UART0);
-        uart_freq = CLOCK_GetUartClkFreq(0);
-    } else if (config->base == UART1) { // UART1
-        CLOCK_EnableClock(kCLOCK_Uart1);
-        CLOCK_SetUartClkDiv(kCLOCK_DivUartSlow, 2U, 1U);
-        CLOCK_AttachClk(kSYS_CLK_to_SLOW_UART1);
-        for (volatile int i = 0; i < 50000; i++) {} // delay for clock stabilization
-        uart_freq = CLOCK_GetUartClkFreq(1);
+    err = clock_control_get_rate(config->clock_dev, config->clock_subsys, &uart_freq);
+    if (err < 0) {
+        return err;
     }
 
     UART_GetDefaultConfig(&uart_cfg);
@@ -294,6 +298,8 @@ static int uart_mw320_init(const struct device *dev)
     static void uart_mw320_irq_config_##n(const struct device *dev);    \
     static const struct uart_mw320_config uart_mw320_config_##n = {     \
         .base = (UART_Type *)DT_INST_REG_ADDR(n),                       \
+        .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),             \
+        .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id), \
         .pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                    \
         IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN, (.irq_config_func = uart_mw320_irq_config_##n,)) \
     };                                                                  \

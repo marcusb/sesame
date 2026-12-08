@@ -1,0 +1,20 @@
+description: NXP 88MW320 PMU Clock Controller
+
+compatible: "nxp,mw320-clock"
+
+include: [clock-controller.yaml, base.yaml]
+
+properties:
+  reg:
+    required: true
+
+  clock-frequency:
+    type: int
+    default: 38400000
+    description: External main crystal oscillator (MAINXTAL) frequency in Hz
+
+  "#clock-cells":
+    const: 1
+
+clock-cells:
+  - id

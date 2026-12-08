@@ -1,30 +1,53 @@
 #include <errno.h>
+#include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/watchdog.h>
 #include <zephyr/kernel.h>
 
-#include "fsl_clock.h"
 #include "fsl_wdt.h"
 
 #define DT_DRV_COMPAT nxp_mw320_wdt
 
+struct wdt_mw320_config {
+    const struct device* clock_dev;
+    clock_control_subsys_t wdt_clock_subsys;
+    clock_control_subsys_t apb_clock_subsys;
+};
+
 struct wdt_mw320_data {
     wdt_timeout_value_t timeout_val;
-    uint32_t clk_div;
+    uint32_t wdt_freq;
     bool configured;
 };
 
 static struct wdt_mw320_data s_wdt_data;
 
 static int wdt_mw320_setup(const struct device* dev, uint8_t options) {
-    ARG_UNUSED(dev);
+    const struct wdt_mw320_config* wdt_cfg = dev->config;
+    struct wdt_mw320_data* data = dev->data;
+    int err;
+
     ARG_UNUSED(options);
+
+    if (!device_is_ready(wdt_cfg->clock_dev)) {
+        return -ENODEV;
+    }
+
+    err = clock_control_on(wdt_cfg->clock_dev, wdt_cfg->wdt_clock_subsys);
+    if (err < 0) {
+        return err;
+    }
 
     wdt_config_t config;
     WDT_GetDefaultConfig(&config);
 
-    if (s_wdt_data.configured) {
-        CLOCK_SetClkDiv(kCLOCK_DivWdt, s_wdt_data.clk_div);
-        config.timeoutValue = s_wdt_data.timeout_val;
+    if (data->configured) {
+        err = clock_control_set_rate(
+            wdt_cfg->clock_dev, wdt_cfg->wdt_clock_subsys,
+            (clock_control_subsys_rate_t)(uintptr_t)data->wdt_freq);
+        if (err < 0) {
+            return err;
+        }
+        config.timeoutValue = data->timeout_val;
     } else {
         config.timeoutValue = kWDT_TimeoutVal2ToThePowerOf31;
     }
@@ -45,14 +68,21 @@ static int wdt_mw320_disable(const struct device* dev) {
 
 static int wdt_mw320_install_timeout(const struct device* dev,
                                      const struct wdt_timeout_cfg* cfg) {
-    ARG_UNUSED(dev);
+    const struct wdt_mw320_config* wdt_cfg = dev->config;
+    struct wdt_mw320_data* data = dev->data;
 
     if (cfg->window.min != 0U || cfg->window.max == 0U) {
         return -EINVAL;
     }
 
-    uint32_t apb_freq = CLOCK_GetApbFreq(1U);
-    if (apb_freq == 0U) {
+    if (!device_is_ready(wdt_cfg->clock_dev)) {
+        return -ENODEV;
+    }
+
+    uint32_t apb_freq = 0U;
+    if (clock_control_get_rate(wdt_cfg->clock_dev, wdt_cfg->apb_clock_subsys,
+                               &apb_freq) < 0 ||
+        apb_freq == 0U) {
         apb_freq = 100000000U;
     }
 
@@ -82,9 +112,14 @@ static int wdt_mw320_install_timeout(const struct device* dev,
         }
     }
 
-    s_wdt_data.timeout_val = (wdt_timeout_value_t)(p - 16);
-    s_wdt_data.clk_div = clk_div;
-    s_wdt_data.configured = true;
+    uint32_t wdt_freq = (clk_div < 32U) ? (apb_freq >> clk_div) : 0U;
+    if (wdt_freq == 0U) {
+        wdt_freq = 1U;
+    }
+
+    data->timeout_val = (wdt_timeout_value_t)(p - 16);
+    data->wdt_freq = wdt_freq;
+    data->configured = true;
 
     return 0;
 }
@@ -103,7 +138,19 @@ static DEVICE_API(wdt, wdt_mw320_api) = {
     .feed = wdt_mw320_feed,
 };
 
-static int wdt_mw320_init(const struct device* dev) { return 0; }
+static int wdt_mw320_init(const struct device* dev) {
+    ARG_UNUSED(dev);
+    return 0;
+}
 
-DEVICE_DT_INST_DEFINE(0, wdt_mw320_init, NULL, NULL, NULL, POST_KERNEL,
+static const struct wdt_mw320_config wdt_mw320_config_0 = {
+    .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR_BY_NAME(0, wdt)),
+    .wdt_clock_subsys =
+        (clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_NAME(0, wdt, id),
+    .apb_clock_subsys =
+        (clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_NAME(0, apb, id),
+};
+
+DEVICE_DT_INST_DEFINE(0, wdt_mw320_init, NULL, &s_wdt_data,
+                      &wdt_mw320_config_0, POST_KERNEL,
                       CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &wdt_mw320_api);

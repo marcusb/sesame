@@ -1,11 +1,11 @@
 #include <zephyr/device.h>
+#include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/gpio/gpio_utils.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/util.h>
 #include "fsl_gpio.h"
-#include "fsl_clock.h"
 
 #define DT_DRV_COMPAT nxp_mw320_gpio
 
@@ -13,6 +13,8 @@ struct gpio_mw320_config {
     struct gpio_driver_config common;
     GPIO_Type *base;
     uint32_t port;
+    const struct device *clock_dev;
+    clock_control_subsys_t clock_subsys;
     const struct pinctrl_dev_config *pincfg;
 };
 
@@ -164,8 +166,16 @@ static void gpio_mw320_isr(const void *arg)
 static int gpio_mw320_init(const struct device *dev)
 {
     const struct gpio_mw320_config *config = dev->config;
+    int err;
 
-    CLOCK_EnableClock(kCLOCK_Gpio);
+    if (!device_is_ready(config->clock_dev)) {
+        return -ENODEV;
+    }
+
+    err = clock_control_on(config->clock_dev, config->clock_subsys);
+    if (err < 0) {
+        return err;
+    }
 
     if (config->pincfg != NULL) {
         pinctrl_apply_state(config->pincfg, PINCTRL_STATE_DEFAULT);
@@ -187,8 +197,10 @@ static int gpio_mw320_init(const struct device *dev)
         .common = {                                                     \
             .port_pin_mask = GPIO_PORT_PIN_MASK_FROM_DT_INST(n),        \
         },                                                              \
-        .base = (GPIO_Type *)GPIO_BASE,                       \
+        .base = (GPIO_Type *)GPIO_BASE,                                 \
         .port = DT_INST_PROP(n, port),                                  \
+        .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),             \
+        .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id), \
         .pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                    \
     };                                                                  \
     static struct gpio_mw320_data gpio_mw320_data_##n;                  \

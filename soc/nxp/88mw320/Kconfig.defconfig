@@ -6,6 +6,9 @@ config NUM_IRQS
 config SYS_CLOCK_HW_CYCLES_PER_SEC
 	default 200000000
 
+config CLOCK_CONTROL
+	default y if DT_HAS_NXP_MW320_CLOCK_ENABLED
+
 config SERIAL_HAS_DRIVER
 	def_bool y
 

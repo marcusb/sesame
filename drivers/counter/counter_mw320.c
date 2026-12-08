@@ -7,12 +7,12 @@
 #define DT_DRV_COMPAT nxp_mw320_rtc
 
 #include <zephyr/device.h>
+#include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/counter.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
-#include "fsl_clock.h"
 #include "fsl_rtc.h"
 
 LOG_MODULE_REGISTER(counter_mw320, CONFIG_COUNTER_LOG_LEVEL);
@@ -20,6 +20,8 @@ LOG_MODULE_REGISTER(counter_mw320, CONFIG_COUNTER_LOG_LEVEL);
 struct counter_mw320_config {
     struct counter_config_info info;
     RTC_Type* base;
+    const struct device* clock_dev;
+    clock_control_subsys_t clock_subsys;
     rtc_clock_div_t clk_div;
     void (*irq_config_func)(const struct device* dev);
 };
@@ -186,10 +188,17 @@ static void counter_mw320_isr(const struct device* dev) {
 
 static int counter_mw320_init(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
+    int err;
+
+    if (!device_is_ready(config->clock_dev)) {
+        return -ENODEV;
+    }
 
     /* Enable XTAL32K and attach to RTC */
-    CLOCK_EnableXtal32K(kCLOCK_Osc32k_Internal);
-    CLOCK_AttachClk(kXTAL32K_to_RTC);
+    err = clock_control_on(config->clock_dev, config->clock_subsys);
+    if (err < 0) {
+        return err;
+    }
 
     /* Initialize RTC hardware */
     rtc_config_t rtc_cfg;
@@ -236,6 +245,8 @@ static DEVICE_API(counter, counter_mw320_driver_api) = {
                 .channels = 1,                                                 \
             },                                                                 \
         .base = (RTC_Type*)DT_INST_REG_ADDR(n),                                \
+        .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                    \
+        .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id),    \
         .clk_div = (rtc_clock_div_t)DT_INST_PROP_OR(n, clock_divider_exp, 5),  \
         .irq_config_func = counter_mw320_irq_config_##n,                       \
     };                                                                         \

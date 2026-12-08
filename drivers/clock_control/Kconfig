@@ -1,0 +1,8 @@
+config CLOCK_CONTROL_MW320
+	bool "NXP 88MW320 Clock Controller"
+	default y
+	depends on DT_HAS_NXP_MW320_CLOCK_ENABLED
+	depends on CLOCK_CONTROL
+	help
+	  Enable driver for the NXP 88MW320 SoC PMU clock gate,
+	  mux, divider, and rate calculation controller.

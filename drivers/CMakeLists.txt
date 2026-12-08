@@ -1,3 +1,4 @@
+add_subdirectory(clock_control)
 add_subdirectory(gpio)
 add_subdirectory(serial)
 add_subdirectory(entropy)

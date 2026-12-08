@@ -1,5 +1,6 @@
 menu "MW320 Custom Drivers"
 
+rsource "../drivers/clock_control/Kconfig"
 rsource "../drivers/flash/Kconfig"
 rsource "../drivers/serial/Kconfig"
 rsource "../drivers/gpio/Kconfig"

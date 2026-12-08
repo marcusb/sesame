@@ -1,4 +1,5 @@
 #include <arm/armv7-m.dtsi>
+#include <dt-bindings/clock/mw320-clock.h>
 
 / {
 	#address-cells = <1>;
@@ -57,6 +58,7 @@
 			compatible = "nxp,mw320-uart";
 			reg = <0x46040000 0x1000>;
 			interrupts = <1 0>;
+			clocks = <&ccu MW320_CLK_UART0>;
 			status = "disabled";
 		};
 
@@ -64,6 +66,7 @@
 			compatible = "nxp,mw320-uart";
 			reg = <0x460c0000 0x1000>;
 			interrupts = <19 0>;
+			clocks = <&ccu MW320_CLK_UART1>;
 			status = "disabled";
 		};
 
@@ -71,6 +74,7 @@
 			compatible = "nxp,mw320-gpio";
 			reg = <0x46060000 0x1000>;
 			interrupts = <2 0>;
+			clocks = <&ccu MW320_CLK_GPIO>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			port = <0>;
@@ -86,6 +90,7 @@
 			compatible = "nxp,mw320-gpio";
 			reg = <0x46060001 0x1000>;
 			interrupts = <2 0>;
+			clocks = <&ccu MW320_CLK_GPIO>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			port = <1>;
@@ -96,12 +101,15 @@
 		pinctrl: pinctrl@48010000 {
 			compatible = "nxp,mw320-pinctrl";
 			reg = <0x48010000 0x1000>;
+			clocks = <&ccu MW320_CLK_GPIO>;
 		};
 
 		wdt0: watchdog@48040000 {
 			compatible = "nxp,mw320-wdt";
 			reg = <0x48040000 0x1000>;
 			interrupts = <22 0>;
+			clocks = <&ccu MW320_CLK_WDT>, <&ccu MW320_CLK_APB1>;
+			clock-names = "wdt", "apb";
 			status = "disabled";
 		};
 
@@ -109,7 +117,16 @@
 			compatible = "nxp,mw320-rtc";
 			reg = <0x48090000 0x1000>;
 			interrupts = <2 0>;
+			clocks = <&ccu MW320_CLK_RTC>;
 			status = "disabled";
+		};
+
+		ccu: clock-controller@480a0000 {
+			compatible = "nxp,mw320-clock";
+			reg = <0x480a0000 0x1000>;
+			clock-frequency = <38400000>;
+			#clock-cells = <1>;
+			status = "okay";
 		};
 
 		bbram: bbram@480c0000 {

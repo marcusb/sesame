@@ -1,0 +1,2 @@
+zephyr_library_amend()
+zephyr_library_sources_ifdef(CONFIG_CLOCK_CONTROL_MW320 clock_control_mw320.c)
