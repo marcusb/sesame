@@ -3,10 +3,12 @@ name = "sesame-tests"
 version = "0.1.0"
 requires-python = ">=3.8"
 dependencies = [
+    "bitarray>=3.12.4",
     "paho-mqtt>=2.0.0",
     "protobuf>=5.29.6",
     "pyserial>=3.5",
     "pytest>=8.3.5",
+    "python-stdnum>=2.2",
     "rangehttpserver>=1.4.0",
     "requests>=2.32.4",
     "websocket-client>=1.8.0",
