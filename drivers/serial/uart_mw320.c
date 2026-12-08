@@ -1,18 +1,65 @@
+#define DT_DRV_COMPAT nxp_mw320_uart
+
+#include <errno.h>
+#include <stdint.h>
+#include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/irq.h>
-#include <string.h>
-#include "fsl_uart.h"
+#include <zephyr/sys/sys_io.h>
+#include <zephyr/sys/util.h>
 
-#define DT_DRV_COMPAT nxp_mw320_uart
+/* MW320 XScale/16550A-compatible UART register offsets */
+#define UART_RBR_OFF 0x00U
+#define UART_THR_OFF 0x00U
+#define UART_DLL_OFF 0x00U
+#define UART_IER_OFF 0x04U
+#define UART_DLH_OFF 0x04U
+#define UART_IIR_OFF 0x08U
+#define UART_FCR_OFF 0x08U
+#define UART_LCR_OFF 0x0CU
+#define UART_MCR_OFF 0x10U
+#define UART_LSR_OFF 0x14U
+#define UART_SCR_OFF 0x1CU
+#define UART_ISR_OFF 0x20U
+#define UART_ABR_OFF 0x28U
+
+/* IER bits */
+#define UART_IER_RAVIE BIT(0)
+#define UART_IER_TIE BIT(1)
+#define UART_IER_UUE BIT(6)
+
+/* FCR bits */
+#define UART_FCR_FIFO_EN BIT(0)
+#define UART_FCR_RESET_RX BIT(1)
+#define UART_FCR_RESET_TX BIT(2)
+
+/* LCR bits */
+#define UART_LCR_WLS_5 0x0U
+#define UART_LCR_WLS_6 0x1U
+#define UART_LCR_WLS_7 0x2U
+#define UART_LCR_WLS_8 0x3U
+#define UART_LCR_STB_2 BIT(2)
+#define UART_LCR_PEN BIT(3)
+#define UART_LCR_EPS BIT(4)
+#define UART_LCR_DLAB BIT(7)
+
+/* MCR bits */
+#define UART_MCR_OUT2 BIT(3)
+
+/* LSR bits */
+#define UART_LSR_DR BIT(0)
+#define UART_LSR_TDRQ BIT(5)
+#define UART_LSR_TEMT BIT(6)
 
 struct uart_mw320_config {
-    UART_Type *base;
-    const struct device *clock_dev;
+    uintptr_t base;
+    uint32_t baudrate;
+    const struct device* clock_dev;
     clock_control_subsys_t clock_subsys;
-    const struct pinctrl_dev_config *pincfg;
+    const struct pinctrl_dev_config* pincfg;
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
     uart_irq_config_func_t irq_config_func;
 #endif
@@ -21,183 +68,246 @@ struct uart_mw320_config {
 struct uart_mw320_data {
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
     uart_irq_callback_user_data_t cb;
-    void *cb_data;
+    void* cb_data;
 #endif
 };
 
-static int uart_mw320_poll_in(const struct device *dev, unsigned char *c)
-{
-    const struct uart_mw320_config *config = dev->config;
-
-    if (!(UART_GetStatusFlags(config->base) & kUART_RxDataReadyInterruptFlag)) {
-        return -1;
+static int uart_mw320_set_baudrate(uintptr_t base, uint32_t baudrate,
+                                   uint32_t src_clk_hz) {
+    if ((baudrate == 0U) || (src_clk_hz == 0U)) {
+        return -EINVAL;
     }
 
-    *c = UART_ReadByte(config->base);
+    uint32_t div =
+        (uint32_t)(((uint64_t)src_clk_hz + ((uint64_t)baudrate * 8ULL)) /
+                   ((uint64_t)baudrate * 16ULL));
+    if ((div == 0U) || (div > 0xFFFFU)) {
+        return -EINVAL;
+    }
+
+    uint32_t actual_baud = src_clk_hz / (div * 16U);
+    uint32_t diff = (actual_baud > baudrate) ? (actual_baud - baudrate)
+                                             : (baudrate - actual_baud);
+    if (diff > ((baudrate * 3U) / 100U)) {
+        return -EINVAL;
+    }
+
+    uint32_t lcr = sys_read32(base + UART_LCR_OFF);
+    sys_write32(lcr | UART_LCR_DLAB, base + UART_LCR_OFF);
+    sys_write32((div >> 8U) & 0xFFU, base + UART_DLH_OFF);
+    sys_write32(div & 0xFFU, base + UART_DLL_OFF);
+    sys_write32(lcr & ~UART_LCR_DLAB, base + UART_LCR_OFF);
     return 0;
 }
 
-static void uart_mw320_poll_out(const struct device *dev, unsigned char c)
-{
-    const struct uart_mw320_config *config = dev->config;
+static int uart_mw320_hw_init(uintptr_t base, uint32_t src_clk_hz,
+                              uint32_t baudrate, uint32_t lcr_fmt,
+                              bool reset_fifos) {
+    sys_write32(0U, base + UART_IER_OFF);
+    sys_write32(0U, base + UART_FCR_OFF);
+    sys_write32(0U, base + UART_LCR_OFF);
+    sys_write32(0U, base + UART_MCR_OFF);
+    sys_write32(0U, base + UART_SCR_OFF);
+    sys_write32(0U, base + UART_ISR_OFF);
+    sys_write32(0U, base + UART_ABR_OFF);
 
-    while (!(UART_GetStatusFlags(config->base) & kUART_TxDataRequestInterruptFlag)) {
+    int err = uart_mw320_set_baudrate(base, baudrate, src_clk_hz);
+    if (err < 0) {
+        return err;
     }
-    UART_WriteByte(config->base, c);
+
+    sys_write32(lcr_fmt, base + UART_LCR_OFF);
+
+    uint32_t fcr = UART_FCR_FIFO_EN;
+    if (reset_fifos) {
+        fcr |= UART_FCR_RESET_RX | UART_FCR_RESET_TX;
+    }
+    sys_write32(fcr, base + UART_FCR_OFF);
+
+    sys_write32(UART_IER_UUE, base + UART_IER_OFF);
+    return 0;
 }
 
-static int uart_mw320_err_check(const struct device *dev)
-{
+static int uart_mw320_poll_in(const struct device* dev, unsigned char* c) {
+    const struct uart_mw320_config* config = dev->config;
+
+    if ((sys_read32(config->base + UART_LSR_OFF) & UART_LSR_DR) == 0U) {
+        return -1;
+    }
+
+    *c = (unsigned char)(sys_read32(config->base + UART_RBR_OFF) & 0xFFU);
+    return 0;
+}
+
+static void uart_mw320_poll_out(const struct device* dev, unsigned char c) {
+    const struct uart_mw320_config* config = dev->config;
+
+    while ((sys_read32(config->base + UART_LSR_OFF) & UART_LSR_TDRQ) == 0U) {
+    }
+    sys_write32((uint32_t)c, config->base + UART_THR_OFF);
+}
+
+static int uart_mw320_err_check(const struct device* dev) {
+    ARG_UNUSED(dev);
     return 0;
 }
 
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
-static int uart_mw320_fifo_fill(const struct device *dev, const uint8_t *tx_data, int size)
-{
-    const struct uart_mw320_config *config = dev->config;
+static void uart_mw320_enable_irqs(uintptr_t base, uint32_t mask) {
+    sys_write32(sys_read32(base + UART_MCR_OFF) | UART_MCR_OUT2,
+                base + UART_MCR_OFF);
+    sys_write32(sys_read32(base + UART_IER_OFF) | mask, base + UART_IER_OFF);
+}
+
+static void uart_mw320_disable_irqs(uintptr_t base, uint32_t mask) {
+    sys_write32(sys_read32(base + UART_IER_OFF) & ~mask, base + UART_IER_OFF);
+}
+
+static int uart_mw320_fifo_fill(const struct device* dev,
+                                const uint8_t* tx_data, int size) {
+    const struct uart_mw320_config* config = dev->config;
     int num_tx = 0;
 
-    while (size - num_tx > 0 && (UART_GetStatusFlags(config->base) & kUART_TxDataRequestInterruptFlag)) {
-        UART_WriteByte(config->base, tx_data[num_tx++]);
+    while ((size - num_tx > 0) &&
+           ((sys_read32(config->base + UART_LSR_OFF) & UART_LSR_TDRQ) != 0U)) {
+        sys_write32((uint32_t)tx_data[num_tx++], config->base + UART_THR_OFF);
     }
     return num_tx;
 }
 
-static int uart_mw320_fifo_read(const struct device *dev, uint8_t *rx_data, const int size)
-{
-    const struct uart_mw320_config *config = dev->config;
+static int uart_mw320_fifo_read(const struct device* dev, uint8_t* rx_data,
+                                const int size) {
+    const struct uart_mw320_config* config = dev->config;
     int num_rx = 0;
 
-    while (size - num_rx > 0 && (UART_GetStatusFlags(config->base) & kUART_RxDataReadyInterruptFlag)) {
-        rx_data[num_rx++] = UART_ReadByte(config->base);
+    while ((size - num_rx > 0) &&
+           ((sys_read32(config->base + UART_LSR_OFF) & UART_LSR_DR) != 0U)) {
+        rx_data[num_rx++] =
+            (uint8_t)(sys_read32(config->base + UART_RBR_OFF) & 0xFFU);
     }
     return num_rx;
 }
 
-static void uart_mw320_irq_tx_enable(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    UART_EnableInterrupts(config->base, kUART_TxDataRequestInterruptEnable);
+static void uart_mw320_irq_tx_enable(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    uart_mw320_enable_irqs(config->base, UART_IER_TIE);
 }
 
-static void uart_mw320_irq_tx_disable(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    UART_DisableInterrupts(config->base, kUART_TxDataRequestInterruptEnable);
+static void uart_mw320_irq_tx_disable(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    uart_mw320_disable_irqs(config->base, UART_IER_TIE);
 }
 
-static int uart_mw320_irq_tx_ready(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    return (UART_GetStatusFlags(config->base) & kUART_TxDataRequestInterruptFlag) != 0;
+static int uart_mw320_irq_tx_ready(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    return (sys_read32(config->base + UART_LSR_OFF) & UART_LSR_TDRQ) != 0U;
 }
 
-static void uart_mw320_irq_rx_enable(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    UART_EnableInterrupts(config->base, kUART_RxDataReadyInterruptEnable);
+static void uart_mw320_irq_rx_enable(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    uart_mw320_enable_irqs(config->base, UART_IER_RAVIE);
 }
 
-static void uart_mw320_irq_rx_disable(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    UART_DisableInterrupts(config->base, kUART_RxDataReadyInterruptEnable);
+static void uart_mw320_irq_rx_disable(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    uart_mw320_disable_irqs(config->base, UART_IER_RAVIE);
 }
 
-static int uart_mw320_irq_tx_complete(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    return (UART_GetStatusFlags(config->base) & kUART_TxEmptyInterruptFlag) != 0;
+static int uart_mw320_irq_tx_complete(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    return (sys_read32(config->base + UART_LSR_OFF) & UART_LSR_TEMT) != 0U;
 }
 
-static int uart_mw320_irq_rx_ready(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    return (UART_GetStatusFlags(config->base) & kUART_RxDataReadyInterruptFlag) != 0;
+static int uart_mw320_irq_rx_ready(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+
+    return (sys_read32(config->base + UART_LSR_OFF) & UART_LSR_DR) != 0U;
 }
 
-static void uart_mw320_irq_err_enable(const struct device *dev)
-{
+static void uart_mw320_irq_err_enable(const struct device* dev) {
+    ARG_UNUSED(dev);
 }
 
-static void uart_mw320_irq_err_disable(const struct device *dev)
-{
+static void uart_mw320_irq_err_disable(const struct device* dev) {
+    ARG_UNUSED(dev);
 }
 
-static int uart_mw320_irq_is_pending(const struct device *dev)
-{
+static int uart_mw320_irq_is_pending(const struct device* dev) {
     return uart_mw320_irq_tx_ready(dev) || uart_mw320_irq_rx_ready(dev);
 }
 
-static void uart_mw320_irq_update(const struct device *dev)
-{
-    
-}
+static void uart_mw320_irq_update(const struct device* dev) { ARG_UNUSED(dev); }
 
-static void uart_mw320_irq_callback_set(const struct device *dev, uart_irq_callback_user_data_t cb, void *cb_data)
-{
-    struct uart_mw320_data *data = dev->data;
+static void uart_mw320_irq_callback_set(const struct device* dev,
+                                        uart_irq_callback_user_data_t cb,
+                                        void* cb_data) {
+    struct uart_mw320_data* data = dev->data;
+
     data->cb = cb;
     data->cb_data = cb_data;
 }
 
-static void uart_mw320_isr(const struct device *dev)
-{
-    struct uart_mw320_data *data = dev->data;
-    if (data->cb) {
+static void uart_mw320_isr(const struct device* dev) {
+    struct uart_mw320_data* data = dev->data;
+
+    if (data->cb != NULL) {
         data->cb(dev, data->cb_data);
     } else {
-        const struct uart_mw320_config *config = dev->config;
-        UART_DisableInterrupts(config->base, kUART_RxDataReadyInterruptEnable | kUART_TxDataRequestInterruptEnable);
+        const struct uart_mw320_config* config = dev->config;
+        uart_mw320_disable_irqs(config->base, UART_IER_RAVIE | UART_IER_TIE);
     }
 }
 #endif
 
-static int uart_mw320_configure(const struct device *dev, const struct uart_config *cfg)
-{
-    const struct uart_mw320_config *config = dev->config;
-    uart_config_t uart_cfg;
-    uint32_t uart_freq = 0;
+static int uart_mw320_configure(const struct device* dev,
+                                const struct uart_config* cfg) {
+    const struct uart_mw320_config* config = dev->config;
+    uint32_t uart_freq = 0U;
+    uint32_t lcr = 0U;
     int err;
 
     if (!device_is_ready(config->clock_dev)) {
         return -ENODEV;
     }
 
-    err = clock_control_get_rate(config->clock_dev, config->clock_subsys, &uart_freq);
+    err = clock_control_get_rate(config->clock_dev, config->clock_subsys,
+                                 &uart_freq);
     if (err < 0) {
         return err;
     }
 
-    UART_GetDefaultConfig(&uart_cfg);
-    uart_cfg.baudRate_Bps = cfg->baudrate;
-
     if (cfg->parity == UART_CFG_PARITY_NONE) {
-        uart_cfg.parityMode = kUART_ParityDisabled;
+        /* no parity bits */
     } else if (cfg->parity == UART_CFG_PARITY_ODD) {
-        uart_cfg.parityMode = kUART_ParityOdd;
+        lcr |= UART_LCR_PEN;
     } else if (cfg->parity == UART_CFG_PARITY_EVEN) {
-        uart_cfg.parityMode = kUART_ParityEven;
+        lcr |= UART_LCR_PEN | UART_LCR_EPS;
     } else {
         return -ENOTSUP;
     }
 
     if (cfg->stop_bits == UART_CFG_STOP_BITS_1) {
-        uart_cfg.stopBitCount = kUART_Stopbits1;
+        /* 1 stop bit */
     } else if (cfg->stop_bits == UART_CFG_STOP_BITS_2) {
-        uart_cfg.stopBitCount = kUART_Stopbits2;
+        lcr |= UART_LCR_STB_2;
     } else {
         return -ENOTSUP;
     }
 
     if (cfg->data_bits == UART_CFG_DATA_BITS_5) {
-        uart_cfg.dataBitCount = kUART_Databits5;
+        lcr |= UART_LCR_WLS_5;
     } else if (cfg->data_bits == UART_CFG_DATA_BITS_6) {
-        uart_cfg.dataBitCount = kUART_Databits6;
+        lcr |= UART_LCR_WLS_6;
     } else if (cfg->data_bits == UART_CFG_DATA_BITS_7) {
-        uart_cfg.dataBitCount = kUART_Databits7;
+        lcr |= UART_LCR_WLS_7;
     } else if (cfg->data_bits == UART_CFG_DATA_BITS_8) {
-        uart_cfg.dataBitCount = kUART_Databits8;
+        lcr |= UART_LCR_WLS_8;
     } else {
         return -ENOTSUP;
     }
@@ -206,26 +316,25 @@ static int uart_mw320_configure(const struct device *dev, const struct uart_conf
         return -ENOTSUP;
     }
 
-    uart_cfg.fifoConfig.resetTxFifo = false;
-    uart_cfg.fifoConfig.resetRxFifo = false;
-    uart_cfg.enable = true;
-    uart_cfg.enableHighSpeed = false;
-
-    if (UART_Init(config->base, &uart_cfg, uart_freq) != kStatus_Success) {
-        return -EINVAL;
+    err = uart_mw320_hw_init(config->base, uart_freq, cfg->baudrate, lcr,
+                             false);
+    if (err < 0) {
+        return err;
     }
 
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
-    struct uart_mw320_data *data = dev->data;
-    if (data->cb) {
-        UART_EnableInterrupts(config->base, kUART_RxDataReadyInterruptEnable);
+    struct uart_mw320_data* data = dev->data;
+    if (data->cb != NULL) {
+        uart_mw320_enable_irqs(config->base, UART_IER_RAVIE);
     }
 #endif
     return 0;
 }
 
-static int uart_mw320_config_get(const struct device *dev, struct uart_config *cfg)
-{
+static int uart_mw320_config_get(const struct device* dev,
+                                 struct uart_config* cfg) {
+    ARG_UNUSED(dev);
+    ARG_UNUSED(cfg);
     return -ENOTSUP;
 }
 
@@ -253,10 +362,9 @@ static DEVICE_API(uart, uart_mw320_driver_api) = {
 #endif
 };
 
-static int uart_mw320_init(const struct device *dev)
-{
-    const struct uart_mw320_config *config = dev->config;
-    uart_config_t uart_cfg;
+static int uart_mw320_init(const struct device* dev) {
+    const struct uart_mw320_config* config = dev->config;
+    uint32_t uart_freq = 0U;
     int err;
 
     err = pinctrl_apply_state(config->pincfg, PINCTRL_STATE_DEFAULT);
@@ -273,18 +381,17 @@ static int uart_mw320_init(const struct device *dev)
         return err;
     }
 
-    uint32_t uart_freq = 0;
-    err = clock_control_get_rate(config->clock_dev, config->clock_subsys, &uart_freq);
+    err = clock_control_get_rate(config->clock_dev, config->clock_subsys,
+                                 &uart_freq);
     if (err < 0) {
         return err;
     }
 
-    UART_GetDefaultConfig(&uart_cfg);
-    uart_cfg.fifoConfig.resetTxFifo = true;
-    uart_cfg.fifoConfig.resetRxFifo = true;
-    uart_cfg.enable = true;
-    uart_cfg.enableHighSpeed = false;
-    UART_Init(config->base, &uart_cfg, uart_freq);
+    err = uart_mw320_hw_init(config->base, uart_freq, config->baudrate,
+                             UART_LCR_WLS_8, true);
+    if (err < 0) {
+        return err;
+    }
 
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
     config->irq_config_func(dev);
@@ -293,32 +400,31 @@ static int uart_mw320_init(const struct device *dev)
     return 0;
 }
 
-#define UART_MW320_INIT(n)                                              \
-    PINCTRL_DT_INST_DEFINE(n);                                          \
-    static void uart_mw320_irq_config_##n(const struct device *dev);    \
-    static const struct uart_mw320_config uart_mw320_config_##n = {     \
-        .base = (UART_Type *)DT_INST_REG_ADDR(n),                       \
-        .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),             \
+#define UART_MW320_INIT(n)                                                  \
+    PINCTRL_DT_INST_DEFINE(n);                                              \
+    static void uart_mw320_irq_config_##n(const struct device* dev);        \
+    static const struct uart_mw320_config uart_mw320_config_##n = {         \
+        .base = DT_INST_REG_ADDR(n),                                        \
+        .baudrate = DT_INST_PROP_OR(n, current_speed, 115200),              \
+        .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                 \
         .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id), \
-        .pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                    \
-        IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN, (.irq_config_func = uart_mw320_irq_config_##n,)) \
-    };                                                                  \
-    static struct uart_mw320_data uart_mw320_data_##n;                  \
-                                                                        \
-    DEVICE_DT_INST_DEFINE(n, uart_mw320_init, NULL,                     \
-                          &uart_mw320_data_##n,                         \
-                          &uart_mw320_config_##n,                       \
-                          PRE_KERNEL_1,                                 \
-                          CONFIG_SERIAL_INIT_PRIORITY,                  \
-                          &uart_mw320_driver_api);                      \
-                                                                        \
-    static void __maybe_unused uart_mw320_irq_config_##n(const struct device *dev)     \
-    {                                                                   \
-        IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN, (                      \
-            IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority),      \
-                        uart_mw320_isr, DEVICE_DT_INST_GET(n), 0);      \
-            irq_enable(DT_INST_IRQN(n));                                \
-        ))                                                              \
+        .pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                        \
+        IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN,                            \
+                   (.irq_config_func = uart_mw320_irq_config_##n, ))};      \
+    static struct uart_mw320_data uart_mw320_data_##n;                      \
+                                                                            \
+    DEVICE_DT_INST_DEFINE(n, uart_mw320_init, NULL, &uart_mw320_data_##n,   \
+                          &uart_mw320_config_##n, PRE_KERNEL_1,             \
+                          CONFIG_SERIAL_INIT_PRIORITY,                      \
+                          &uart_mw320_driver_api);                          \
+                                                                            \
+    static void __maybe_unused uart_mw320_irq_config_##n(                   \
+        const struct device* dev) {                                         \
+        ARG_UNUSED(dev);                                                    \
+        IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN,                            \
+                   (IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority),  \
+                                uart_mw320_isr, DEVICE_DT_INST_GET(n), 0);  \
+                    irq_enable(DT_INST_IRQN(n));))                          \
     }
 
 DT_INST_FOREACH_STATUS_OKAY(UART_MW320_INIT)
