@@ -81,6 +81,16 @@
 			reg = <0x20000000 0x1fc00>;
 		};
 
+		dma0: dma-controller@44000000 {
+			compatible = "nxp,mw320-dma";
+			reg = <0x44000000 0x1000>;
+			interrupts = <8 0>;
+			clocks = <&ccu MW320_CLK_DMA>;
+			#dma-cells = <2>;
+			dma-channels = <32>;
+			status = "okay";
+		};
+
 		uart0: uart@46040000 {
 			compatible = "nxp,mw320-uart";
 			reg = <0x46040000 0x1000>;

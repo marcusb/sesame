@@ -13,6 +13,7 @@ target_sources(app PRIVATE
     src/test_bbram.c
     src/test_clock_control.c
     src/test_counter.c
+    src/test_dma.c
     src/test_entropy.c
     src/test_flash.c
     src/test_gpio.c

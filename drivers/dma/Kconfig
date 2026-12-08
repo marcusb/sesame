@@ -1,0 +1,7 @@
+config DMA_MW320
+	bool "NXP 88MW320 DMA controller driver"
+	default y
+	depends on DMA
+	depends on DT_HAS_NXP_MW320_DMA_ENABLED
+	help
+	  Enable driver for the NXP 88MW320 32-channel DMA controller.

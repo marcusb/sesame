@@ -1,0 +1,19 @@
+description: NXP 88MW320 32-channel DMA controller
+
+compatible: "nxp,mw320-dma"
+
+include: dma-controller.yaml
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
+  clocks:
+    required: true
+  "#dma-cells":
+    const: 2
+
+dma-cells:
+  - channel
+  - slot
