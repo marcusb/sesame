@@ -80,7 +80,7 @@ int main(void) {
     // Force timer inclusion for chip-gn
     struct k_timer dummy_timer;
     k_timer_init(&dummy_timer, NULL, NULL);
-#if defined(CONFIG_SOC_88MW320) && defined(CONFIG_WATCHDOG)
+#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
     init_watchdog();
 #endif
 
@@ -250,7 +250,7 @@ int main(void) {
             }
         }
 
-#if defined(CONFIG_SOC_88MW320) && defined(CONFIG_WATCHDOG)
+#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
         feed_watchdog();
 #endif
     }
