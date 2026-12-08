@@ -1,7 +1,8 @@
 config FLASH_MW320
 	bool "MW320 Flash driver"
 	default y
-	depends on DT_HAS_SOC_NV_FLASH_ENABLED
+	depends on FLASH
+	depends on DT_HAS_NXP_MW320_FLASH_CONTROLLER_ENABLED
 	select FLASH_HAS_DRIVER_ENABLED
 	select FLASH_HAS_PAGE_LAYOUT
 	select FLASH_HAS_EXPLICIT_ERASE

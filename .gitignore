@@ -42,7 +42,6 @@ tools/axf2firmware/axf2firmware
 /.west/
 /deps/
 /bootloader/
-/zephyr/
 src/matter/AppVersion.h
 src/pic/sensor.asm
 

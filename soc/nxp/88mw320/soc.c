@@ -17,10 +17,6 @@
 /* Referenced by CMSIS/Wi-Fi timing macros */
 uint32_t SystemCoreClock = MW320_CORE_CLOCK_HZ;
 
-/* Temporary bridge for fsl_clock.c while sdmmc_config.c still calls
- * CLOCK_GetSdioClkFreq() prior to Phase 12. */
-extern volatile uint32_t g_mainXtalFreq;
-
 uint32_t mw320_xip_active_offset(void) {
     if ((sys_read32(MW320_FLASHC_BASE + MW320_FLASHC_FCACR_OFF) &
          MW320_FLASHC_FCACR_OFFSET_EN) == 0U) {
@@ -143,8 +139,6 @@ static void init_boot_clocks(void) {
     uint32_t peri_en = sys_read32(MW320_PMU_BASE + MW320_PMU_PERI_CLK_EN_OFF);
     sys_write32(peri_en & ~(BIT(4) | BIT(5)),
                 MW320_PMU_BASE + MW320_PMU_PERI_CLK_EN_OFF);
-
-    g_mainXtalFreq = 38400000U;
 
 #if IS_RAM_BUILD
     /* Switch to RC32M before reconfiguring SFLL */

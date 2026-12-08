@@ -1,9 +1,8 @@
 # Zephyr Standalone Application CMakeLists.txt
 cmake_minimum_required(VERSION 3.20.0)
 
-# ZEPHYR_EXTRA_MODULES is required to trigger zephyr_module.py, which generates
-# kconfig_module_dirs.cmake. The mw320_sdk module provides SDK driver sources.
-list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/modules/mw320_sdk)
+# Register this repository as a Zephyr module (provides MW320 platform drivers)
+list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Custom board and SOC root directories (freestanding application)
 # Zephyr looks for $BOARD_ROOT/boards/<arch>/<board> and $SOC_ROOT/soc/<vendor>/<soc>
@@ -281,10 +280,6 @@ nanopb_generate_cpp(TARGET proto_app RELPATH proto proto/app_config.proto proto/
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(nanopb PRIVATE zephyr_interface)
 target_link_libraries(app PRIVATE proto_app nanopb)
-
-if(CONFIG_WIFI_MW320)
-    add_subdirectory(drivers/wifi/mw320)
-endif()
 
 if(NOT CONFIG_BOARD_GENIE_IDCM_RAM)
     if(CONFIG_BUILD_OUTPUT_BIN)

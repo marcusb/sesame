@@ -1,0 +1,8 @@
+name: mw320_platform
+build:
+  cmake: drivers
+  kconfig: drivers/Kconfig
+  settings:
+    board_root: .
+    soc_root: .
+    dts_root: .

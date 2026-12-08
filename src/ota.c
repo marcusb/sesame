@@ -14,9 +14,9 @@
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/reboot.h>
 
-#include "88MW320.h"
 #include "controller.h"
 #include "leds.h"
+#include "mw320_soc_regs.h"
 
 LOG_MODULE_REGISTER(ota, LOG_LEVEL_INF);
 
@@ -26,7 +26,8 @@ int my_boot_fetch_active_slot() {
     if (SCB->VTOR >= 0x20000000) {
         return 2;  // RAM load
     }
-    if (FLASHC->FAOFFR > DT_REG_ADDR(DT_NODELABEL(slot0_partition))) {
+    if (mw320_xip_active_offset() >
+        DT_REG_ADDR(DT_NODELABEL(slot0_partition))) {
         return 1;  // Slot 1
     }
     return 0;  // Slot 0

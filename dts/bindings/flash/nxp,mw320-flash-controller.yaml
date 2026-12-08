@@ -1,4 +1,4 @@
-description: NXP MW320 Flash Controller
+description: NXP MW320 Flash Controller (FLASHC + QSPI)
 
 compatible: "nxp,mw320-flash-controller"
 
@@ -6,4 +6,8 @@ include: base.yaml
 
 properties:
   reg:
+    required: true
+  reg-names:
+    required: true
+  clocks:
     required: true

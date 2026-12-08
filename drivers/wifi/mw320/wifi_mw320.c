@@ -351,19 +351,11 @@ static int wifi_mw320_event_callback(enum wlan_event_reason event, void* data) {
 #include <stdbool.h>
 #include <zephyr/irq.h>
 
-#include "mflash_drv.h"
+#include "mw320_soc_regs.h"
 
-__ramfunc static void* wifi_mw320_get_fw_ptr(void) {
-    uint32_t offset = 0;
-    if ((FLASHC->FCACR & FLASHC_FCACR_OFFSET_EN_MASK) != 0U) {
-        offset = FLASHC->FAOFFR;
-    }
-
-    // The physical address of the Wi-Fi firmware from Device Tree
+static void* wifi_mw320_get_fw_ptr(void) {
     uint32_t phys_addr = DT_REG_ADDR(DT_NODELABEL(wififw_partition));
-
-    // Map it to logical address space
-    return (void*)(MFLASH_BASE_ADDRESS + phys_addr - offset);
+    return (void*)mw320_xip_phys_to_virt(phys_addr);
 }
 
 #include <mlan_api.h>
@@ -437,6 +429,10 @@ static bool wifi_mw320_is_ip_or_ipv6(const uint8_t* buffer) {
 
 static int wifi_mw320_init(const struct device* dev) {
     int ret;
+
+    /* Temporary bridge for SDK fsl_clock.c until SDHC driver replaces it. */
+    extern volatile uint32_t g_mainXtalFreq;
+    g_mainXtalFreq = 38400000U;
 
     void* fw_ptr = wifi_mw320_get_fw_ptr();
     if (!fw_ptr) {

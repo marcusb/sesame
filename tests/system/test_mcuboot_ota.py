@@ -35,7 +35,7 @@ def mcuboot_images():
             f"-DBOARD_ROOT={repo_root}",
             f"-DSOC_ROOT={repo_root}",
             f"-DDTS_ROOT={repo_root}",
-            f"-DZEPHYR_EXTRA_MODULES={repo_root}/modules/mw320_sdk;{repo_root}/mcuboot_module",
+            f"-DZEPHYR_EXTRA_MODULES={repo_root};{repo_root}/mcuboot_module",
             f"-DEXTRA_CONF_FILE={repo_root}/sysbuild/mcuboot.conf",
             f"-DDTC_OVERLAY_FILE={repo_root}/sysbuild/mcuboot.overlay",
             f'-DCONFIG_BOOT_SIGNATURE_KEY_FILE="{repo_root}/bootloader/mcuboot/root-rsa-2048.pem"',

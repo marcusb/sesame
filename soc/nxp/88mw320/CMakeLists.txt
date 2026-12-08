@@ -1,3 +1,7 @@
+if(NOT DEFINED MW320_SDK_DIR)
+    get_filename_component(MW320_SDK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../mw320_sdk ABSOLUTE)
+endif()
+
 zephyr_sources(soc.c)
 zephyr_include_directories(.)
 zephyr_include_directories(${MW320_SDK_DIR}/devices/88MW320)

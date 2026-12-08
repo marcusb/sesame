@@ -20,9 +20,11 @@
 		};
 	};
 
-	flash_controller: flash-controller@1f000000 {
+	flash_controller: flash-controller@44003000 {
 		compatible = "nxp,mw320-flash-controller";
-		reg = <0x1f000000 0x800000>;
+		reg = <0x44003000 0x1000>, <0x46010000 0x1000>;
+		reg-names = "flashc", "qspi";
+		clocks = <&ccu MW320_CLK_QSPI>;
 		#address-cells = <1>;
 		#size-cells = <1>;
 

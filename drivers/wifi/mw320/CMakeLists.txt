@@ -1,5 +1,9 @@
 if(CONFIG_WIFI_MW320)
 
+if(NOT DEFINED MW320_SDK_DIR)
+    get_filename_component(MW320_SDK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../mw320_sdk ABSOLUTE)
+endif()
+
 set(MW320_WIFI_DIR ${MW320_SDK_DIR}/middleware/wifi)
 
 file(GLOB MW320_WIFIDRIVER_SRCS
@@ -16,6 +20,8 @@ target_sources(app PRIVATE
     ${MW320_SDK_DIR}/middleware/sdmmc/common/fsl_sdmmc_common.c
     ${MW320_SDK_DIR}/middleware/sdmmc/osa/fsl_sdmmc_osa.c
     ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_sdioc.c
+    ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_clock.c
+    ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_common.c
     ${MW320_WIFI_DIR}/wlcmgr/wlan.c
     ${MW320_WIFI_DIR}/wlcmgr/wlan_txpwrlimit_cfg.c
 )

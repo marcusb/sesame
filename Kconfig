@@ -4,8 +4,6 @@ mainmenu "Sesame"
 
 source "Kconfig.zephyr"
 
-rsource "drivers/Kconfig"
-
 config FORCE_FLASH_PAGE_LAYOUT
 	bool
 	default y
