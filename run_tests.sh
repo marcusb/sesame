@@ -64,7 +64,7 @@ run_system() {
         source third_party/connectedhomeip/scripts/activate.sh
         west build -b genie_idcm/88mw320/cpu0 -d build/mcuboot_test bootloader/mcuboot/boot/zephyr -- \
             -DBOARD_ROOT="${REPO_ROOT}" -DSOC_ROOT="${REPO_ROOT}" -DDTS_ROOT="${REPO_ROOT}" \
-            -DZEPHYR_EXTRA_MODULES="${REPO_ROOT}/modules/mw320_sdk;${REPO_ROOT}/mcuboot_module" \
+            -DZEPHYR_EXTRA_MODULES="${REPO_ROOT};${REPO_ROOT}/mcuboot_module" \
             -DEXTRA_CONF_FILE="${REPO_ROOT}/sysbuild/mcuboot.conf" \
             -DDTC_OVERLAY_FILE="${REPO_ROOT}/sysbuild/mcuboot.overlay" \
             "-DCONFIG_BOOT_SIGNATURE_KEY_FILE=\"${REPO_ROOT}/bootloader/mcuboot/root-rsa-2048.pem\"" \

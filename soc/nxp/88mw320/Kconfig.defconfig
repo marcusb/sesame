@@ -12,4 +12,7 @@ config CLOCK_CONTROL
 config SERIAL_HAS_DRIVER
 	def_bool y
 
+config SDHC_INIT_PRIORITY
+	default 70 if SDHC_MW320
+
 endif # SOC_88MW320
