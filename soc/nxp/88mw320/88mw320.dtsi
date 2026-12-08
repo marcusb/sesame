@@ -99,6 +99,12 @@
 			status = "okay";
 		};
 
+		crc0: crc@44005000 {
+			compatible = "nxp,mw320-crc";
+			reg = <0x44005000 0x1000>;
+			status = "okay";
+		};
+
 		uart0: uart@46040000 {
 			compatible = "nxp,mw320-uart";
 			reg = <0x46040000 0x1000>;

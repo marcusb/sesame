@@ -1,0 +1,11 @@
+config CRC_MW320
+	bool "NXP 88MW320 Hardware CRC driver"
+	default y
+	depends on CRC_DRIVER
+	depends on DT_HAS_NXP_MW320_CRC_ENABLED
+	select CRC_DRIVER_HAS_CRC16_CCITT
+	select CRC_DRIVER_HAS_CRC16_REFLECT
+	select CRC_DRIVER_HAS_CRC16_ANSI
+	select CRC_DRIVER_HAS_CRC32_IEEE
+	help
+	  Enable hardware CRC accelerator driver for NXP 88MW320.

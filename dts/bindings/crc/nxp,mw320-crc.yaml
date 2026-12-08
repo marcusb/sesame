@@ -1,0 +1,9 @@
+description: NXP 88MW320 Hardware CRC Accelerator
+
+compatible: "nxp,mw320-crc"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
