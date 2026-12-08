@@ -1,20 +1,41 @@
+#define DT_DRV_COMPAT nxp_mw320_wdt
+
 #include <errno.h>
+#include <stdint.h>
+#include <zephyr/arch/cpu.h>
+#include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/watchdog.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/sys_io.h>
+#include <zephyr/sys/util.h>
 
-#include "fsl_wdt.h"
+/* DesignWare APB Watchdog Timer register offsets */
+#define WDT_CR_OFF 0x00U
+#define WDT_TORR_OFF 0x04U
+#define WDT_CRR_OFF 0x0CU
 
-#define DT_DRV_COMPAT nxp_mw320_wdt
+#define WDT_CR_EN BIT(0)
+#define WDT_CR_RMOD_MASK BIT(1)
+#define WDT_CR_RPL_MASK 0x1CU
+#define WDT_CR_RPL_8PCLK (2U << 2)
+
+#define WDT_TORR_TOP_MASK 0x0FU
+#define WDT_TORR_TOP_INIT_MASK 0xF0U
+#define WDT_TORR_TOP_INIT_SHIFT 4U
+
+#define WDT_REFRESH_KEY 0x76U
+#define WDT_TIMEOUT_EXP_2_31 15U
 
 struct wdt_mw320_config {
+    uintptr_t base;
     const struct device* clock_dev;
     clock_control_subsys_t wdt_clock_subsys;
     clock_control_subsys_t apb_clock_subsys;
 };
 
 struct wdt_mw320_data {
-    wdt_timeout_value_t timeout_val;
+    uint8_t timeout_val;
     uint32_t wdt_freq;
     bool configured;
 };
@@ -24,6 +45,7 @@ static struct wdt_mw320_data s_wdt_data;
 static int wdt_mw320_setup(const struct device* dev, uint8_t options) {
     const struct wdt_mw320_config* wdt_cfg = dev->config;
     struct wdt_mw320_data* data = dev->data;
+    uint8_t timeout_val;
     int err;
 
     ARG_UNUSED(options);
@@ -37,9 +59,6 @@ static int wdt_mw320_setup(const struct device* dev, uint8_t options) {
         return err;
     }
 
-    wdt_config_t config;
-    WDT_GetDefaultConfig(&config);
-
     if (data->configured) {
         err = clock_control_set_rate(
             wdt_cfg->clock_dev, wdt_cfg->wdt_clock_subsys,
@@ -47,22 +66,30 @@ static int wdt_mw320_setup(const struct device* dev, uint8_t options) {
         if (err < 0) {
             return err;
         }
-        config.timeoutValue = data->timeout_val;
+        timeout_val = data->timeout_val;
     } else {
-        config.timeoutValue = kWDT_TimeoutVal2ToThePowerOf31;
+        timeout_val = WDT_TIMEOUT_EXP_2_31;
     }
 
-    config.timeoutMode = kWDT_ModeTimeoutReset;
-    config.enableWDT = true;
+    uint32_t torr = sys_read32(wdt_cfg->base + WDT_TORR_OFF);
+    torr &= ~(WDT_TORR_TOP_MASK | WDT_TORR_TOP_INIT_MASK);
+    torr |= ((uint32_t)timeout_val & WDT_TORR_TOP_MASK) |
+            (((uint32_t)timeout_val << WDT_TORR_TOP_INIT_SHIFT) &
+             WDT_TORR_TOP_INIT_MASK);
+    sys_write32(torr, wdt_cfg->base + WDT_TORR_OFF);
 
-    WDT_Init(WDT, &config);
+    uint32_t cr = sys_read32(wdt_cfg->base + WDT_CR_OFF);
+    cr &= ~(WDT_CR_RMOD_MASK | WDT_CR_RPL_MASK | WDT_CR_EN);
+    cr |= WDT_CR_RPL_8PCLK | WDT_CR_EN;
+    sys_write32(cr, wdt_cfg->base + WDT_CR_OFF);
+
     return 0;
 }
 
 static int wdt_mw320_disable(const struct device* dev) {
-    ARG_UNUSED(dev);
-    /* Disable watchdog timer immediately */
-    WDT->WDT_CR = 0;
+    const struct wdt_mw320_config* wdt_cfg = dev->config;
+
+    sys_write32(0U, wdt_cfg->base + WDT_CR_OFF);
     return 0;
 }
 
@@ -83,7 +110,7 @@ static int wdt_mw320_install_timeout(const struct device* dev,
     if (clock_control_get_rate(wdt_cfg->clock_dev, wdt_cfg->apb_clock_subsys,
                                &apb_freq) < 0 ||
         apb_freq == 0U) {
-        apb_freq = 100000000U;
+        apb_freq = 50000000U;
     }
 
     /* Target number of base clock cycles for requested timeout in milliseconds
@@ -93,22 +120,21 @@ static int wdt_mw320_install_timeout(const struct device* dev,
 
     /*
      * We need 2^(p + clk_div) >= target_cycles.
-     * p is the hardware counter exponent: 16 <= p <= 31
-     * (kWDT_TimeoutVal2ToThePowerOf16..31). clk_div is the peripheral divider
-     * exponent: wdt_freq = apb_freq >> clk_div.
+     * p is the hardware counter exponent: 16 <= p <= 31 (TORR 0..15).
+     * clk_div is the peripheral divider exponent: wdt_freq = apb_freq >> clk_div.
      */
-    uint32_t total_exp = 16;
-    while (total_exp < 63 && ((1ULL << total_exp) < target_cycles)) {
+    uint32_t total_exp = 16U;
+    while (total_exp < 63U && ((1ULL << total_exp) < target_cycles)) {
         total_exp++;
     }
 
     uint32_t p = total_exp;
-    uint32_t clk_div = 0;
-    if (p > 31) {
-        clk_div = p - 31;
-        p = 31;
-        if (clk_div > 0x3F) {
-            clk_div = 0x3F;
+    uint32_t clk_div = 0U;
+    if (p > 31U) {
+        clk_div = p - 31U;
+        p = 31U;
+        if (clk_div > 0x3FU) {
+            clk_div = 0x3FU;
         }
     }
 
@@ -117,7 +143,7 @@ static int wdt_mw320_install_timeout(const struct device* dev,
         wdt_freq = 1U;
     }
 
-    data->timeout_val = (wdt_timeout_value_t)(p - 16);
+    data->timeout_val = (uint8_t)(p - 16U);
     data->wdt_freq = wdt_freq;
     data->configured = true;
 
@@ -125,9 +151,10 @@ static int wdt_mw320_install_timeout(const struct device* dev,
 }
 
 static int wdt_mw320_feed(const struct device* dev, int channel_id) {
-    ARG_UNUSED(dev);
+    const struct wdt_mw320_config* wdt_cfg = dev->config;
+
     ARG_UNUSED(channel_id);
-    WDT_Refresh(WDT);
+    sys_write32(WDT_REFRESH_KEY, wdt_cfg->base + WDT_CRR_OFF);
     return 0;
 }
 
@@ -144,6 +171,7 @@ static int wdt_mw320_init(const struct device* dev) {
 }
 
 static const struct wdt_mw320_config wdt_mw320_config_0 = {
+    .base = DT_INST_REG_ADDR(0),
     .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR_BY_NAME(0, wdt)),
     .wdt_clock_subsys =
         (clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_NAME(0, wdt, id),
