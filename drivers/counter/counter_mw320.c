@@ -6,23 +6,56 @@
 
 #define DT_DRV_COMPAT nxp_mw320_rtc
 
+#include <errno.h>
+#include <stdint.h>
+#include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/counter.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-
-#include "fsl_rtc.h"
+#include <zephyr/sys/sys_io.h>
+#include <zephyr/sys/util.h>
 
 LOG_MODULE_REGISTER(counter_mw320, CONFIG_COUNTER_LOG_LEVEL);
 
+/* MW320 RTC register offsets */
+#define RTC_CNT_EN_REG_OFF 0x00U
+#define RTC_INT_RAW_REG_OFF 0x20U
+#define RTC_INT_MSK_REG_OFF 0x28U
+#define RTC_CNT_CNTL_REG_OFF 0x40U
+#define RTC_CNT_VAL_REG_OFF 0x50U
+#define RTC_CNT_UPP_VAL_REG_OFF 0x60U
+#define RTC_CNT_ALARM_VAL_REG_OFF 0x70U
+#define RTC_CLK_CNTL_REG_OFF 0x80U
+
+/* CNT_EN_REG bits */
+#define RTC_CNT_START BIT(0)
+#define RTC_CNT_STOP BIT(1)
+#define RTC_CNT_RESET BIT(2)
+#define RTC_CNT_RUN BIT(16)
+#define RTC_CNT_RST_DONE BIT(17)
+#define RTC_STS_RESETN BIT(18)
+
+/* INT_RAW_REG / INT_MSK_REG bits (1 = masked in INT_MSK_REG) */
+#define RTC_INT_ALARM BIT(15)
+#define RTC_INT_OVERFLOW BIT(16)
+#define RTC_INT_ALL (RTC_INT_ALARM | RTC_INT_OVERFLOW)
+
+/* CNT_CNTL_REG bits */
+#define RTC_CNT_CNTL_AUTO_UPDATE (2U << 8)
+
+/* CLK_CNTL_REG bits */
+#define RTC_CLK_DIV_SHIFT 8U
+#define RTC_CLK_DIV_MASK 0xF00U
+
 struct counter_mw320_config {
     struct counter_config_info info;
-    RTC_Type* base;
+    uintptr_t base;
     const struct device* clock_dev;
     clock_control_subsys_t clock_subsys;
-    rtc_clock_div_t clk_div;
+    uint8_t clk_div;
     void (*irq_config_func)(const struct device* dev);
 };
 
@@ -34,27 +67,63 @@ struct counter_mw320_data {
     uint32_t overflow_count;
 };
 
+static void rtc_enable_irqs(uintptr_t base, uint32_t mask) {
+    uint32_t val = sys_read32(base + RTC_INT_MSK_REG_OFF);
+    sys_write32(val & ~(mask & RTC_INT_ALL), base + RTC_INT_MSK_REG_OFF);
+}
+
+static void rtc_disable_irqs(uintptr_t base, uint32_t mask) {
+    uint32_t val = sys_read32(base + RTC_INT_MSK_REG_OFF);
+    sys_write32(val | (mask & RTC_INT_ALL), base + RTC_INT_MSK_REG_OFF);
+}
+
+static void rtc_start_hw(uintptr_t base) {
+    if ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) == 0U) {
+        sys_write32(RTC_CNT_START, base + RTC_CNT_EN_REG_OFF);
+        while ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) == 0U) {
+        }
+    }
+}
+
+static void rtc_stop_hw(uintptr_t base) {
+    if ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) != 0U) {
+        sys_write32(RTC_CNT_STOP, base + RTC_CNT_EN_REG_OFF);
+        while ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) != 0U) {
+        }
+    }
+}
+
+static void rtc_reset_hw(uintptr_t base) {
+    do {
+        sys_write32(RTC_CNT_RESET, base + RTC_CNT_EN_REG_OFF);
+        for (uint32_t i = 0U;
+             (i < 10000U) &&
+             ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RST_DONE) == 0U);
+             i++) {
+        }
+    } while ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RST_DONE) == 0U);
+}
+
 static int counter_mw320_start(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
 
-    RTC_StartTimer(config->base);
-    RTC_EnableInterrupts(config->base,
-                         (uint32_t)kRTC_TimeOverflowInterruptEnable);
+    rtc_start_hw(config->base);
+    rtc_enable_irqs(config->base, RTC_INT_OVERFLOW);
     return 0;
 }
 
 static int counter_mw320_stop(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
 
-    RTC_DisableInterrupts(config->base, (uint32_t)kRTC_AllInterruptsEnable);
-    RTC_StopTimer(config->base);
+    rtc_disable_irqs(config->base, RTC_INT_ALL);
+    rtc_stop_hw(config->base);
     return 0;
 }
 
 static int counter_mw320_get_value(const struct device* dev, uint32_t* ticks) {
     const struct counter_mw320_config* config = dev->config;
 
-    *ticks = RTC_GetCounter(config->base);
+    *ticks = sys_read32(config->base + RTC_CNT_VAL_REG_OFF);
     return 0;
 }
 
@@ -72,7 +141,7 @@ static int counter_mw320_set_channel_alarm(
         return -EBUSY;
     }
 
-    uint32_t current = RTC_GetCounter(config->base);
+    uint32_t current = sys_read32(config->base + RTC_CNT_VAL_REG_OFF);
     uint32_t alarm_ticks = alarm_cfg->ticks;
 
     if ((alarm_cfg->flags & COUNTER_ALARM_CFG_ABSOLUTE) == 0U) {
@@ -90,8 +159,8 @@ static int counter_mw320_set_channel_alarm(
     data->alarm_callback = alarm_cfg->callback;
     data->alarm_user_data = alarm_cfg->user_data;
 
-    RTC_SetAlarm(config->base, alarm_ticks);
-    RTC_EnableInterrupts(config->base, (uint32_t)kRTC_AlarmInterruptEnable);
+    sys_write32(alarm_ticks, config->base + RTC_CNT_ALARM_VAL_REG_OFF);
+    rtc_enable_irqs(config->base, RTC_INT_ALARM);
 
     return 0;
 }
@@ -105,7 +174,7 @@ static int counter_mw320_cancel_alarm(const struct device* dev,
         return -EINVAL;
     }
 
-    RTC_DisableInterrupts(config->base, (uint32_t)kRTC_AlarmInterruptEnable);
+    rtc_disable_irqs(config->base, RTC_INT_ALARM);
     data->alarm_callback = NULL;
 
     return 0;
@@ -120,12 +189,12 @@ static int counter_mw320_set_top_value(const struct device* dev,
         return -EINVAL;
     }
 
-    config->base->CNT_UPP_VAL_REG = cfg->ticks;
+    sys_write32(cfg->ticks, config->base + RTC_CNT_UPP_VAL_REG_OFF);
     data->top_callback = cfg->callback;
     data->top_user_data = cfg->user_data;
 
     if ((cfg->flags & COUNTER_TOP_CFG_DONT_RESET) == 0U) {
-        RTC_ResetTimer(config->base);
+        rtc_reset_hw(config->base);
     }
 
     return 0;
@@ -134,14 +203,16 @@ static int counter_mw320_set_top_value(const struct device* dev,
 static uint32_t counter_mw320_get_pending_int(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
 
-    return (RTC_GetStatusFlags(config->base) & (uint32_t)kRTC_AlarmFlag) ? 1U
-                                                                         : 0U;
+    return ((sys_read32(config->base + RTC_INT_RAW_REG_OFF) & RTC_INT_ALARM) !=
+            0U)
+               ? 1U
+               : 0U;
 }
 
 static uint32_t counter_mw320_get_top_value(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
 
-    return config->base->CNT_UPP_VAL_REG;
+    return sys_read32(config->base + RTC_CNT_UPP_VAL_REG_OFF);
 }
 
 static uint32_t counter_mw320_get_freq(const struct device* dev) {
@@ -153,31 +224,31 @@ static uint32_t counter_mw320_get_freq(const struct device* dev) {
 static int counter_mw320_reset(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
 
-    RTC_ResetTimer(config->base);
+    rtc_reset_hw(config->base);
     return 0;
 }
 
 static void counter_mw320_isr(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
     struct counter_mw320_data* data = dev->data;
-    uint32_t status = RTC_GetStatusFlags(config->base);
+    uint32_t status = sys_read32(config->base + RTC_INT_RAW_REG_OFF);
 
-    if ((status & (uint32_t)kRTC_AlarmFlag) != 0U) {
-        RTC_DisableInterrupts(config->base,
-                              (uint32_t)kRTC_AlarmInterruptEnable);
-        RTC_ClearStatusFlags(config->base, (uint32_t)kRTC_AlarmFlag);
+    if ((status & RTC_INT_ALARM) != 0U) {
+        rtc_disable_irqs(config->base, RTC_INT_ALARM);
+        sys_write32(RTC_INT_ALARM, config->base + RTC_INT_RAW_REG_OFF);
 
         if (data->alarm_callback != NULL) {
             counter_alarm_callback_t cb = data->alarm_callback;
             void* user_data = data->alarm_user_data;
 
             data->alarm_callback = NULL;
-            cb(dev, 0, RTC_GetCounter(config->base), user_data);
+            cb(dev, 0, sys_read32(config->base + RTC_CNT_VAL_REG_OFF),
+               user_data);
         }
     }
 
-    if ((status & (uint32_t)kRTC_TimeOverflowFlag) != 0U) {
-        RTC_ClearStatusFlags(config->base, (uint32_t)kRTC_TimeOverflowFlag);
+    if ((status & RTC_INT_OVERFLOW) != 0U) {
+        sys_write32(RTC_INT_OVERFLOW, config->base + RTC_INT_RAW_REG_OFF);
         data->overflow_count++;
 
         if (data->top_callback != NULL) {
@@ -200,20 +271,23 @@ static int counter_mw320_init(const struct device* dev) {
         return err;
     }
 
-    /* Initialize RTC hardware */
-    rtc_config_t rtc_cfg;
-    RTC_GetDefaultConfig(&rtc_cfg);
-    rtc_cfg.clkDiv = config->clk_div;
-    rtc_cfg.cntUppVal = config->info.max_top_value;
-    rtc_cfg.autoUpdateCntVal = true;
-    rtc_cfg.ignoreInRunning = true; /* Don't reset counter if already running */
+    /* Reconfigure only if counter is not already running (preserve time across
+     * warm reset) */
+    if ((sys_read32(config->base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) == 0U) {
+        while ((sys_read32(config->base + RTC_CNT_EN_REG_OFF) &
+                RTC_STS_RESETN) == 0U) {
+        }
+        sys_write32(RTC_CNT_CNTL_AUTO_UPDATE,
+                    config->base + RTC_CNT_CNTL_REG_OFF);
+        sys_write32(((uint32_t)config->clk_div << RTC_CLK_DIV_SHIFT) &
+                        RTC_CLK_DIV_MASK,
+                    config->base + RTC_CLK_CNTL_REG_OFF);
+        sys_write32(config->info.max_top_value,
+                    config->base + RTC_CNT_UPP_VAL_REG_OFF);
+        rtc_reset_hw(config->base);
+    }
 
-    RTC_Init(config->base, &rtc_cfg);
-
-    /* Configure and enable IRQ */
     config->irq_config_func(dev);
-
-    /* Start the timer */
     counter_mw320_start(dev);
 
     return 0;
@@ -244,10 +318,10 @@ static DEVICE_API(counter, counter_mw320_driver_api) = {
                 .flags = COUNTER_CONFIG_INFO_COUNT_UP,                         \
                 .channels = 1,                                                 \
             },                                                                 \
-        .base = (RTC_Type*)DT_INST_REG_ADDR(n),                                \
+        .base = DT_INST_REG_ADDR(n),                                           \
         .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                    \
         .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id),    \
-        .clk_div = (rtc_clock_div_t)DT_INST_PROP_OR(n, clock_divider_exp, 5),  \
+        .clk_div = (uint8_t)DT_INST_PROP_OR(n, clock_divider_exp, 5),          \
         .irq_config_func = counter_mw320_irq_config_##n,                       \
     };                                                                         \
                                                                                \

@@ -12,7 +12,6 @@ if(CONFIG_SOC_88MW320)
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_uart.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_clock.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_power.c
-        ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_rtc.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_flashc.c
         ${MW320_SDK_DIR}/devices/88MW320/drivers/fsl_qspi.c
         ${MW320_SDK_DIR}/components/flash/mflash/mw320/mflash_drv.c
