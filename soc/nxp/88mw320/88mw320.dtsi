@@ -105,6 +105,13 @@
 			status = "okay";
 		};
 
+		aes0: crypto@44004000 {
+			compatible = "nxp,mw320-aes";
+			reg = <0x44004000 0x1000>;
+			interrupts = <4 0>;
+			status = "okay";
+		};
+
 		uart0: uart@46040000 {
 			compatible = "nxp,mw320-uart";
 			reg = <0x46040000 0x1000>;

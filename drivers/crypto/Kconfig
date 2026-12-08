@@ -1,0 +1,8 @@
+config CRYPTO_MW320
+	bool "NXP 88MW320 Hardware AES crypto driver"
+	default y
+	depends on CRYPTO
+	depends on DT_HAS_NXP_MW320_AES_ENABLED
+	help
+	  Enable hardware AES-128/192/256 (ECB, CBC, CTR, CCM*) crypto driver
+	  for NXP 88MW320.

@@ -1,0 +1,11 @@
+description: NXP 88MW320 Hardware AES Accelerator (ECB/CBC/CTR/CCM*)
+
+compatible: "nxp,mw320-aes"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
