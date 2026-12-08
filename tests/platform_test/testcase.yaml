@@ -1,0 +1,4 @@
+tests:
+  platform_test.hardware:
+    platform_allow: genie_idcm_ram/88mw320/cpu0
+    tags: hardware platform drivers

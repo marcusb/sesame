@@ -111,12 +111,32 @@ run_pic() {
     DEVICE_PORT="$port" ./tools/run_on_device.sh build/pic_test/zephyr/zephyr.elf 60 "$@"
 }
 
+run_platform() {
+    local port="${1:-/dev/ttyUSB0}"
+    shift || true
+    echo "Building platform_test target..."
+    (
+        source third_party/connectedhomeip/scripts/activate.sh
+        if [ ! -f build/platform_test/build.ninja ]; then
+            west build --sysbuild -d build .
+        else
+            ninja -C build platform_test
+        fi
+    )
+    echo "Running Platform Tests on hardware ($port)..."
+    DEVICE_PORT="$port" ./tools/run_on_device.sh build/platform_test/zephyr/zephyr.elf 60 "$@"
+}
+
 case "$COMMAND" in
     unit)
         run_unit
         ;;
     integration)
         run_integration
+        ;;
+    platform)
+        PORT=${2:-"/dev/ttyUSB0"}
+        run_platform "$PORT" "${@:3}"
         ;;
     pic)
         PORT=${2:-"/dev/ttyUSB0"}
@@ -127,20 +147,22 @@ case "$COMMAND" in
         run_system "$PORT" "${@:3}"
         ;;
     all)
-        echo "=== Running all test stages (unit -> integration -> pic -> system) ==="
+        echo "=== Running all test stages (unit -> integration -> platform -> pic -> system) ==="
         PORT=${2:-"/dev/ttyUSB0"}
         echo "--- Stage 1: Unit Tests ---"
         run_unit
         echo "--- Stage 2: Integration Tests ---"
         run_integration
-        echo "--- Stage 3: PIC Tests ---"
+        echo "--- Stage 3: Platform Tests ---"
+        run_platform "$PORT"
+        echo "--- Stage 4: PIC Tests ---"
         run_pic "$PORT"
-        echo "--- Stage 4: System Tests ---"
+        echo "--- Stage 5: System Tests ---"
         run_system "$PORT" "${@:3}"
         echo "=== All test stages passed! ==="
         ;;
     *)
-        echo "Usage: $0 {unit|integration|pic|system|all} [port]"
+        echo "Usage: $0 {unit|integration|platform|pic|system|all} [port]"
         exit 1
         ;;
 esac

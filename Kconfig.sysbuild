@@ -7,3 +7,7 @@ config BUILD_NATIVE_SIM
 config BUILD_PIC_TEST
 	bool "Build pic_test domain for hardware PIC testing"
 	default y
+
+config BUILD_PLATFORM_TEST
+	bool "Build platform_test domain for hardware platform/driver testing"
+	default y

@@ -18,3 +18,15 @@ if(SB_CONFIG_BUILD_PIC_TEST AND NOT TARGET pic_test)
     add_dependencies(pic_test sesame)
   endif()
 endif()
+
+if(SB_CONFIG_BUILD_PLATFORM_TEST AND NOT TARGET platform_test)
+  ExternalZephyrProject_Add(
+    APPLICATION platform_test
+    SOURCE_DIR  ${APP_DIR}/tests/platform_test
+    BOARD       genie_idcm_ram/88mw320/cpu0
+    BUILD_ONLY  TRUE
+  )
+  if(TARGET sesame)
+    add_dependencies(platform_test sesame)
+  endif()
+endif()
