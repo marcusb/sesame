@@ -114,8 +114,8 @@ static void aes_hw_set_key(uintptr_t base, const uint8_t* key,
                                      : AES_KEY_SIZE_32;
 
     uint32_t ctrl1 = sys_read32(base + AES_CTRL1_OFF);
-    ctrl1 = (ctrl1 & ~AES_CTRL1_KEY_SIZE_MASK) |
-            (ks << AES_CTRL1_KEY_SIZE_SHIFT);
+    ctrl1 =
+        (ctrl1 & ~AES_CTRL1_KEY_SIZE_MASK) | (ks << AES_CTRL1_KEY_SIZE_SHIFT);
     sys_write32(ctrl1, base + AES_CTRL1_OFF);
 
     uint32_t words[8] = {0};
@@ -338,12 +338,13 @@ static int crypto_mw320_ctr_op(struct cipher_ctx* ctx, struct cipher_pkt* pkt,
         aes_hw_run_blocks(cfg->base, sess->key, sess->key_len, AES_HW_MODE_CTR,
                           false, ctr_iv, pkt->in_buf, pkt->out_buf,
                           full_blocks);
-        /* Read updated counter block from OV0..OV3 */
-        uint32_t ov[4];
-        for (size_t i = 0U; i < 4U; i++) {
-            ov[i] = sys_read32(cfg->base + AES_OV0_OFF + (i * 4U));
+        /* Advance 128-bit big-endian counter by number of full blocks */
+        uint32_t carry = (uint32_t)(full_blocks / AES_BLOCK_SIZE);
+        for (int i = AES_BLOCK_SIZE - 1; i >= 0 && carry > 0U; i--) {
+            uint32_t sum = (uint32_t)ctr_iv[i] + (carry & 0xFFU);
+            ctr_iv[i] = (uint8_t)(sum & 0xFFU);
+            carry = (carry >> 8U) + (sum >> 8U);
         }
-        memcpy(ctr_iv, ov, sizeof(ctr_iv));
     }
 
     if (tail > 0U) {

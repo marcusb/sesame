@@ -6,3 +6,13 @@ config CRYPTO_MW320
 	help
 	  Enable hardware AES-128/192/256 (ECB, CBC, CTR, CCM*) crypto driver
 	  for NXP 88MW320.
+
+config CRYPTO_MW320_PSA
+	bool "NXP 88MW320 TF-PSA-Crypto transparent AES accelerator"
+	default y
+	depends on CRYPTO_MW320
+	depends on MBEDTLS_PSA_CRYPTO_C
+	help
+	  Wire the MW320 hardware AES engine into TF-PSA-Crypto transparent
+	  driver dispatch for AES-128/192/256 ECB, CBC, CTR, and CCM with
+	  automatic software fallback for unsupported algorithms or parameters.

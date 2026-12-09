@@ -15,4 +15,10 @@ config SERIAL_HAS_DRIVER
 config SDHC_INIT_PRIORITY
 	default 70 if SDHC_MW320
 
+config TF_PSA_CRYPTO_DRIVER_CONFIG_FILE
+	default "psa_crypto_mw320_config.h" if CRYPTO_MW320_PSA
+
+config TF_PSA_CRYPTO_DISPATCH_DIR
+	default "${ZEPHYR_MW320_PLATFORM_MODULE_DIR}/drivers/crypto/psa_dispatch" if CRYPTO_MW320_PSA
+
 endif # SOC_88MW320
