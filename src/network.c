@@ -22,6 +22,10 @@
 #include <zephyr/random/random.h>
 
 #include "config_manager.h"
+#ifdef CONFIG_WIFI_MW320
+#include <drivers/wifi/wifi_mw320.h>
+#include <zephyr/storage/flash_map.h>
+#endif
 #include "leds.h"
 #include "network.h"
 #include "time_util.h"
@@ -92,6 +96,29 @@ K_EVENT_DEFINE(network_events);
 
 static struct k_work_delayable rs_retry_work;
 static int rs_retry_count;
+
+static struct k_work_delayable sta_reconnect_work;
+static bool sta_mode_desired;
+static uint32_t sta_reconnect_backoff_sec = 1U;
+
+static int request_sta_connect(struct net_if* iface);
+
+static void sta_reconnect_handler(struct k_work* work) {
+    ARG_UNUSED(work);
+    if (!sta_mode_desired) {
+        return;
+    }
+
+    struct net_if* iface = net_if_get_default();
+    if (iface == NULL) {
+        return;
+    }
+
+    if (request_sta_connect(iface) != 0) {
+        k_work_reschedule(&sta_reconnect_work,
+                          K_SECONDS(sta_reconnect_backoff_sec));
+    }
+}
 
 static void log_existing_ipv6_addresses(struct net_if* iface) {
     if (iface && iface->config.ip.ipv6) {
@@ -214,6 +241,23 @@ static void ip_mgmt_event_handler(struct net_mgmt_event_callback* cb,
 static void wifi_mgmt_event_handler(struct net_mgmt_event_callback* cb,
                                     uint64_t mgmt_event, struct net_if* iface) {
     if (mgmt_event == NET_EVENT_WIFI_CONNECT_RESULT) {
+        const struct wifi_status* status = (const struct wifi_status*)cb->info;
+        if (status != NULL && status->status != 0) {
+            LOG_WRN("WiFi connect failed (status=%d)", status->status);
+            if (sta_mode_desired) {
+                LOG_INF("Retrying WiFi STA connect in %u s...",
+                        sta_reconnect_backoff_sec);
+                k_work_reschedule(&sta_reconnect_work,
+                                  K_SECONDS(sta_reconnect_backoff_sec));
+                sta_reconnect_backoff_sec =
+                    MIN(sta_reconnect_backoff_sec * 2U, 8U);
+            }
+            return;
+        }
+
+        sta_reconnect_backoff_sec = 1U;
+        k_work_cancel_delayable(&sta_reconnect_work);
+
         struct net_if* target_iface = iface ? iface : net_if_get_default();
         LOG_INF("WiFi connected, starting DHCP");
         net_dhcpv4_start(target_iface);
@@ -224,6 +268,15 @@ static void wifi_mgmt_event_handler(struct net_mgmt_event_callback* cb,
 
         rs_retry_count = 0;
         k_work_reschedule(&rs_retry_work, K_MSEC(200));
+    } else if (mgmt_event == NET_EVENT_WIFI_DISCONNECT_RESULT) {
+        k_work_cancel_delayable(&rs_retry_work);
+        if (sta_mode_desired) {
+            LOG_WRN("WiFi disconnected, reconnecting in %u s...",
+                    sta_reconnect_backoff_sec);
+            k_work_reschedule(&sta_reconnect_work,
+                              K_SECONDS(sta_reconnect_backoff_sec));
+            sta_reconnect_backoff_sec = MIN(sta_reconnect_backoff_sec * 2U, 8U);
+        }
     } else if (mgmt_event == NET_EVENT_WIFI_AP_ENABLE_RESULT) {
         struct wifi_status* status = (struct wifi_status*)cb->info;
         if (status->status == 0) {
@@ -254,6 +307,7 @@ static void l4_event_handler(struct net_mgmt_event_callback* cb,
 void network_init(void) {
     k_work_init_delayable(&sntp_sync_work, sntp_sync_handler);
     k_work_init_delayable(&rs_retry_work, rs_retry_handler);
+    k_work_init_delayable(&sta_reconnect_work, sta_reconnect_handler);
     net_mgmt_init_event_callback(
         &ipv4_mgmt_cb, ip_mgmt_event_handler,
         NET_EVENT_IPV4_ADDR_ADD | NET_EVENT_IPV4_ROUTER_ADD);
@@ -268,15 +322,28 @@ void network_init(void) {
                                  NET_EVENT_DNS_SERVER_ADD);
     net_mgmt_add_event_callback(&dns_mgmt_cb);
 
-    net_mgmt_init_event_callback(
-        &wifi_mgmt_cb, wifi_mgmt_event_handler,
-        NET_EVENT_WIFI_CONNECT_RESULT | NET_EVENT_WIFI_AP_ENABLE_RESULT);
+    net_mgmt_init_event_callback(&wifi_mgmt_cb, wifi_mgmt_event_handler,
+                                 NET_EVENT_WIFI_CONNECT_RESULT |
+                                     NET_EVENT_WIFI_DISCONNECT_RESULT |
+                                     NET_EVENT_WIFI_AP_ENABLE_RESULT);
     net_mgmt_add_event_callback(&wifi_mgmt_cb);
 
     net_mgmt_init_event_callback(
         &l4_mgmt_cb, l4_event_handler,
         NET_EVENT_L4_CONNECTED | NET_EVENT_L4_DISCONNECTED);
     net_mgmt_add_event_callback(&l4_mgmt_cb);
+
+#ifdef CONFIG_WIFI_MW320
+    struct net_if* def_iface = net_if_get_default();
+    const struct device* wifi_dev =
+        (def_iface != NULL) ? net_if_get_device(def_iface) : NULL;
+    int fw_rc = wifi_mw320_start_flash(
+        wifi_dev, PARTITION_DEVICE(wififw_partition),
+        PARTITION_OFFSET(wififw_partition), PARTITION_SIZE(wififw_partition));
+    if (fw_rc != 0) {
+        LOG_ERR("Failed to initialize MW320 Wi-Fi firmware (%d)", fw_rc);
+    }
+#endif
 
 #ifdef CONFIG_NET_HOSTNAME_ENABLE
     const char* hn = app_config.network_config.hostname;
@@ -329,6 +396,8 @@ void start_ap(void) {
     ap_params.security = WIFI_SECURITY_TYPE_NONE;
 
     LOG_INF("Starting WiFi AP...");
+    sta_mode_desired = false;
+    k_work_cancel_delayable(&sta_reconnect_work);
     k_work_cancel_delayable(&rs_retry_work);
     mqtt_stop();
     syslog_stop();
@@ -349,13 +418,7 @@ void start_ap(void) {
     }
 }
 
-void start_sta(void) {
-    struct net_if* iface = net_if_get_default();
-    if (!iface) {
-        LOG_ERR("No default network interface");
-        return;
-    }
-
+static int request_sta_connect(struct net_if* iface) {
     static struct wifi_connect_req_params sta_params;
     memset(&sta_params, 0, sizeof(sta_params));
     sta_params.ssid = (uint8_t*)app_config.network_config.ssid;
@@ -364,16 +427,29 @@ void start_sta(void) {
     if (app_config.network_config.security > 0) {
         sta_params.psk = (uint8_t*)app_config.network_config.password;
         sta_params.psk_length = strlen(app_config.network_config.password);
-        sta_params.security =
-            WIFI_SECURITY_TYPE_PSK;  // Map accordingly if needed
+        sta_params.security = WIFI_SECURITY_TYPE_PSK;
     } else {
         sta_params.security = WIFI_SECURITY_TYPE_NONE;
     }
 
+    return net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &sta_params,
+                    sizeof(sta_params));
+}
+
+void start_sta(void) {
+    struct net_if* iface = net_if_get_default();
+    if (!iface) {
+        LOG_ERR("No default network interface");
+        return;
+    }
+
+    sta_mode_desired = true;
+    sta_reconnect_backoff_sec = 1U;
+    k_work_cancel_delayable(&sta_reconnect_work);
+
     LOG_INF("Starting WiFi STA connection to %s...",
             app_config.network_config.ssid);
-    while (net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &sta_params,
-                    sizeof(sta_params))) {
+    while (request_sta_connect(iface) != 0) {
         LOG_WRN("Failed to request STA connect, retrying...");
         k_msleep(500);
     }

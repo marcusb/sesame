@@ -124,8 +124,6 @@ if(NOT "${BOARD}" MATCHES "native_sim")
     list(APPEND EXTRA_CONF_FILE ${CMAKE_CURRENT_BINARY_DIR}/app_version.conf)
 endif()
 # Load Zephyr build system
-set(MW320_SDK_DIR ${CMAKE_SOURCE_DIR}/mw320_sdk CACHE PATH "MW320 SDK directory" FORCE)
-
 # Auto-detect or use prebuilt Matter libraries when building sesame_test
 get_filename_component(CHIP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/connectedhomeip REALPATH)
 get_filename_component(CURRENT_BIN_DIR_NAME ${CMAKE_BINARY_DIR} NAME)
@@ -266,9 +264,6 @@ zephyr_include_directories(include)
 zephyr_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/third_party/connectedhomeip/examples/providers)
 zephyr_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bootloader/mcuboot/boot/bootutil/include)
 zephyr_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/bootloader/mcuboot/boot/zephyr/include)
-
-# MW320 SDK sources are provided by the mw320_sdk Zephyr module
-# via ZEPHYR_EXTRA_MODULES
 
 set(nanopb_SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/connectedhomeip/third_party/nanopb/repo)
 add_subdirectory(${nanopb_SOURCE_DIR} ${CMAKE_BINARY_DIR}/nanopb)

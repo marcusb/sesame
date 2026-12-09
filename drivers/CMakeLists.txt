@@ -16,7 +16,7 @@ if(CONFIG_SOC_88MW320)
     add_subdirectory(crc)
     add_subdirectory(crypto)
 
-    foreach(_subsys clock_control serial entropy retained_mem counter bbram dma sdhc crc crypto)
+    foreach(_subsys clock_control serial entropy retained_mem counter bbram dma sdhc crc crypto wifi)
         if(TARGET drivers__${_subsys})
             set_property(TARGET drivers__${_subsys} PROPERTY ALLOW_EMPTY TRUE)
         endif()

@@ -1,10 +1,32 @@
 config WIFI_MW320
-	bool "NXP MW320 WiFi driver"
+	bool "NXP 88MW320 (Marvell SD8801) SDIO Wi-Fi driver"
 	default y
 	depends on WIFI
-	depends on SOC_88MW320
+	depends on DT_HAS_MARVELL_SD8801_WIFI_ENABLED
 	select WIFI_USE_NATIVE_NETWORKING
 	select NET_L2_ETHERNET
 	select SDHC
+	select FLASH
 	help
-	  Enable the Zephyr L2 WiFi driver for NXP MW320 (wlcmgr wrapper).
+	  Enable the self-contained Zephyr L2 SDIO Wi-Fi driver for the
+	  Marvell SD8801 radio integrated inside the NXP 88MW320 SoC.
+
+if WIFI_MW320
+
+config WIFI_MW320_RX_STACK_SIZE
+	int "SDIO RX/event thread stack size"
+	default 2560
+
+config WIFI_MW320_RX_PRIORITY
+	int "SDIO RX/event cooperative thread priority"
+	default 5
+
+config WIFI_MW320_MGMT_STACK_SIZE
+	int "Wi-Fi management workqueue stack size"
+	default 2560
+
+config WIFI_MW320_MGMT_PRIORITY
+	int "Wi-Fi management workqueue preemptive thread priority"
+	default 7
+
+endif # WIFI_MW320

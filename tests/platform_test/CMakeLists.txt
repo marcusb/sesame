@@ -24,4 +24,11 @@ target_sources(app PRIVATE
     src/test_sdhc.c
     src/test_uart.c
     src/test_wdt.c
+    src/test_wifi.c
+    ../../drivers/wifi/mw320/wifi_mw320_sdio.c
+    ../../drivers/wifi/mw320/wifi_mw320_cmd.c
+)
+
+target_include_directories(app PRIVATE
+    ../../drivers/wifi/mw320
 )

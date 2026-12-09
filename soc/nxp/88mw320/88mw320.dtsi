@@ -96,7 +96,15 @@
 			reg = <0x44002000 0x1000>;
 			interrupts = <28 5>;
 			clocks = <&ccu MW320_CLK_SDIO>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "okay";
+
+			wifi0: wifi@1 {
+				compatible = "marvell,sd8801-wifi";
+				reg = <1>;
+				status = "disabled";
+			};
 		};
 
 		crc0: crc@44005000 {
