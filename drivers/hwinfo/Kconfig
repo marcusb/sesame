@@ -1,0 +1,7 @@
+config HWINFO_MW320
+	bool "NXP 88MW320 reset-cause hwinfo driver"
+	default y
+	depends on HWINFO && SOC_88MW320
+	select HWINFO_HAS_DRIVER
+	help
+	  Enable NXP 88MW320 PMU reset-cause hardware info driver.

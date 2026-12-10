@@ -1,0 +1,27 @@
+#ifndef INCLUDE_DT_BINDINGS_RESET_MW320_RESET_H_
+#define INCLUDE_DT_BINDINGS_RESET_MW320_RESET_H_
+
+/*
+ * 88MW320 SYS_CTL->PERI_SW_RST (0x480B003C) peripheral reset line IDs
+ * (Datasheet Rev. 7, Section 24.23.2.10, Table 687).
+ * Bits 2, 3, 11, 16, 19, 21..25, and 27..31 are reserved.
+ */
+#define MW320_RST_WDT 0
+#define MW320_RST_USB 1
+#define MW320_RST_GPT3 4
+#define MW320_RST_GPT2 5
+#define MW320_RST_GPT1 6
+#define MW320_RST_GPT0 7
+#define MW320_RST_SSP2 8
+#define MW320_RST_SSP1 9
+#define MW320_RST_SSP0 10
+#define MW320_RST_I2C1 12
+#define MW320_RST_I2C0 13
+#define MW320_RST_UART3 14
+#define MW320_RST_UART2 15
+#define MW320_RST_UART0 17
+#define MW320_RST_FLASH_QSPI 18
+#define MW320_RST_QSPI0 20
+#define MW320_RST_GAU 26
+
+#endif /* INCLUDE_DT_BINDINGS_RESET_MW320_RESET_H_ */

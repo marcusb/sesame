@@ -6,6 +6,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/pinctrl.h>
+#include <zephyr/drivers/reset.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/sys_io.h>
@@ -60,6 +61,9 @@ struct uart_mw320_config {
     const struct device* clock_dev;
     clock_control_subsys_t clock_subsys;
     const struct pinctrl_dev_config* pincfg;
+#ifdef CONFIG_RESET
+    struct reset_dt_spec reset;
+#endif
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
     uart_irq_config_func_t irq_config_func;
 #endif
@@ -316,8 +320,8 @@ static int uart_mw320_configure(const struct device* dev,
         return -ENOTSUP;
     }
 
-    err = uart_mw320_hw_init(config->base, uart_freq, cfg->baudrate, lcr,
-                             false);
+    err =
+        uart_mw320_hw_init(config->base, uart_freq, cfg->baudrate, lcr, false);
     if (err < 0) {
         return err;
     }
@@ -381,6 +385,18 @@ static int uart_mw320_init(const struct device* dev) {
         return err;
     }
 
+#ifdef CONFIG_RESET
+    if (config->reset.dev != NULL) {
+        if (!device_is_ready(config->reset.dev)) {
+            return -ENODEV;
+        }
+        err = reset_line_toggle_dt(&config->reset);
+        if (err < 0) {
+            return err;
+        }
+    }
+#endif
+
     err = clock_control_get_rate(config->clock_dev, config->clock_subsys,
                                  &uart_freq);
     if (err < 0) {
@@ -409,8 +425,10 @@ static int uart_mw320_init(const struct device* dev) {
         .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                 \
         .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id), \
         .pincfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                        \
-        IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN,                            \
-                   (.irq_config_func = uart_mw320_irq_config_##n, ))};      \
+        IF_ENABLED(CONFIG_RESET,                                            \
+                   (.reset = RESET_DT_SPEC_INST_GET_OR(n, {0}), ))          \
+            IF_ENABLED(CONFIG_UART_INTERRUPT_DRIVEN,                        \
+                       (.irq_config_func = uart_mw320_irq_config_##n, ))};  \
     static struct uart_mw320_data uart_mw320_data_##n;                      \
                                                                             \
     DEVICE_DT_INST_DEFINE(n, uart_mw320_init, NULL, &uart_mw320_data_##n,   \

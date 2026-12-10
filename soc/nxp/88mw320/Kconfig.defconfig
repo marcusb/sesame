@@ -9,6 +9,12 @@ config SYS_CLOCK_HW_CYCLES_PER_SEC
 config CLOCK_CONTROL
 	default y if DT_HAS_NXP_MW320_CLOCK_ENABLED
 
+config RESET
+	default y if DT_HAS_NXP_MW320_RESET_ENABLED
+
+config HWINFO
+	default y
+
 config SERIAL_HAS_DRIVER
 	def_bool y
 

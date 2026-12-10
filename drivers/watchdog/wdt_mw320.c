@@ -5,6 +5,7 @@
 #include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/reset.h>
 #include <zephyr/drivers/watchdog.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/sys_io.h>
@@ -32,6 +33,9 @@ struct wdt_mw320_config {
     const struct device* clock_dev;
     clock_control_subsys_t wdt_clock_subsys;
     clock_control_subsys_t apb_clock_subsys;
+#ifdef CONFIG_RESET
+    struct reset_dt_spec reset;
+#endif
 };
 
 struct wdt_mw320_data {
@@ -89,6 +93,17 @@ static int wdt_mw320_setup(const struct device* dev, uint8_t options) {
 static int wdt_mw320_disable(const struct device* dev) {
     const struct wdt_mw320_config* wdt_cfg = dev->config;
 
+#ifdef CONFIG_RESET
+    if (wdt_cfg->reset.dev != NULL) {
+        if (!device_is_ready(wdt_cfg->reset.dev)) {
+            return -ENODEV;
+        }
+        int err = reset_line_toggle_dt(&wdt_cfg->reset);
+        if (err < 0) {
+            return err;
+        }
+    }
+#endif
     sys_write32(0U, wdt_cfg->base + WDT_CR_OFF);
     return 0;
 }
@@ -121,7 +136,8 @@ static int wdt_mw320_install_timeout(const struct device* dev,
     /*
      * We need 2^(p + clk_div) >= target_cycles.
      * p is the hardware counter exponent: 16 <= p <= 31 (TORR 0..15).
-     * clk_div is the peripheral divider exponent: wdt_freq = apb_freq >> clk_div.
+     * clk_div is the peripheral divider exponent: wdt_freq = apb_freq >>
+     * clk_div.
      */
     uint32_t total_exp = 16U;
     while (total_exp < 63U && ((1ULL << total_exp) < target_cycles)) {
@@ -166,7 +182,14 @@ static DEVICE_API(wdt, wdt_mw320_api) = {
 };
 
 static int wdt_mw320_init(const struct device* dev) {
+#ifdef CONFIG_RESET
+    const struct wdt_mw320_config* wdt_cfg = dev->config;
+    if (wdt_cfg->reset.dev != NULL && !device_is_ready(wdt_cfg->reset.dev)) {
+        return -ENODEV;
+    }
+#else
     ARG_UNUSED(dev);
+#endif
     return 0;
 }
 
@@ -177,8 +200,11 @@ static const struct wdt_mw320_config wdt_mw320_config_0 = {
         (clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_NAME(0, wdt, id),
     .apb_clock_subsys =
         (clock_control_subsys_t)DT_INST_CLOCKS_CELL_BY_NAME(0, apb, id),
+#ifdef CONFIG_RESET
+    .reset = RESET_DT_SPEC_INST_GET_OR(0, {0}),
+#endif
 };
 
-DEVICE_DT_INST_DEFINE(0, wdt_mw320_init, NULL, &s_wdt_data,
-                      &wdt_mw320_config_0, POST_KERNEL,
-                      CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &wdt_mw320_api);
+DEVICE_DT_INST_DEFINE(0, wdt_mw320_init, NULL, &s_wdt_data, &wdt_mw320_config_0,
+                      POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEVICE,
+                      &wdt_mw320_api);

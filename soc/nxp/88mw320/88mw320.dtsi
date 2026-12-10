@@ -1,5 +1,6 @@
 #include <arm/armv7-m.dtsi>
 #include <dt-bindings/clock/mw320-clock.h>
+#include <dt-bindings/reset/mw320-reset.h>
 
 / {
 	#address-cells = <1>;
@@ -125,6 +126,7 @@
 			reg = <0x46040000 0x1000>;
 			interrupts = <18 0>;
 			clocks = <&ccu MW320_CLK_UART0>;
+			resets = <&reset MW320_RST_UART0>;
 			status = "disabled";
 		};
 
@@ -176,6 +178,7 @@
 			interrupts = <22 0>;
 			clocks = <&ccu MW320_CLK_WDT>, <&ccu MW320_CLK_APB1>;
 			clock-names = "wdt", "apb";
+			resets = <&reset MW320_RST_WDT>;
 			status = "disabled";
 		};
 
@@ -192,6 +195,13 @@
 			reg = <0x480a0000 0x1000>;
 			clock-frequency = <38400000>;
 			#clock-cells = <1>;
+			status = "okay";
+		};
+
+		reset: reset-controller@480b003c {
+			compatible = "nxp,mw320-reset";
+			reg = <0x480b003c 0x4>;
+			#reset-cells = <1>;
 			status = "okay";
 		};
 

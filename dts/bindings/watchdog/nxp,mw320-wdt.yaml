@@ -2,7 +2,7 @@ description: NXP MW320 Watchdog Timer
 
 compatible: "nxp,mw320-wdt"
 
-include: base.yaml
+include: [reset-device.yaml, base.yaml]
 
 properties:
   reg:

@@ -1,0 +1,15 @@
+description: NXP 88MW320 SYS_CTL Peripheral Software Reset Controller
+
+compatible: "nxp,mw320-reset"
+
+include: [reset-controller.yaml, base.yaml]
+
+properties:
+  reg:
+    required: true
+
+  "#reset-cells":
+    const: 1
+
+reset-cells:
+  - id
