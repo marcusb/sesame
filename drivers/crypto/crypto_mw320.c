@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Marcus Brito
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT nxp_mw320_aes
 
 #include <errno.h>
@@ -13,6 +8,7 @@
 #include <zephyr/crypto/crypto.h>
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/util.h>
 
 /* AES register offsets */
@@ -635,18 +631,33 @@ static int crypto_mw320_free_session(const struct device* dev,
     return 0;
 }
 
-static int crypto_mw320_init(const struct device* dev) {
+static int crypto_mw320_pm_action(const struct device* dev,
+                                  enum pm_device_action action) {
     const struct crypto_mw320_config* cfg = dev->config;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON:
+            aes_hw_reset(cfg->base);
+            sys_write32(AES_CTRL1_OUT_MSG | AES_CTRL1_OUT_MIC,
+                        cfg->base + AES_CTRL1_OFF);
+            sys_write32(0x7U, cfg->base + AES_IMR_OFF);
+            sys_write32(sys_read32(cfg->base + AES_IRSR_OFF),
+                        cfg->base + AES_ICR_OFF);
+            return 0;
+        case PM_DEVICE_ACTION_RESUME:
+        case PM_DEVICE_ACTION_SUSPEND:
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+        default:
+            return -ENOTSUP;
+    }
+}
+
+static int crypto_mw320_init(const struct device* dev) {
     struct crypto_mw320_data* data = dev->data;
 
     k_mutex_init(&data->lock);
-
-    aes_hw_reset(cfg->base);
-    sys_write32(AES_CTRL1_OUT_MSG | AES_CTRL1_OUT_MIC,
-                cfg->base + AES_CTRL1_OFF);
-    sys_write32(0x7U, cfg->base + AES_IMR_OFF);
-    sys_write32(sys_read32(cfg->base + AES_IRSR_OFF), cfg->base + AES_ICR_OFF);
-    return 0;
+    return pm_device_driver_init(dev, crypto_mw320_pm_action);
 }
 
 static DEVICE_API(crypto, crypto_mw320_api) = {
@@ -661,6 +672,8 @@ static const struct crypto_mw320_config crypto_mw320_cfg = {
 
 static struct crypto_mw320_data crypto_mw320_drv_data;
 
-DEVICE_DT_INST_DEFINE(0, crypto_mw320_init, NULL, &crypto_mw320_drv_data,
-                      &crypto_mw320_cfg, POST_KERNEL,
+PM_DEVICE_DT_INST_DEFINE(0, crypto_mw320_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, crypto_mw320_init, PM_DEVICE_DT_INST_GET(0),
+                      &crypto_mw320_drv_data, &crypto_mw320_cfg, POST_KERNEL,
                       CONFIG_CRYPTO_INIT_PRIORITY, &crypto_mw320_api);

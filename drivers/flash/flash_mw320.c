@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Marcus Brito
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT nxp_mw320_flash_controller
 
 #include <errno.h>
@@ -15,9 +10,11 @@
 #include <zephyr/drivers/flash.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/util.h>
 
 #include "mw320_soc_regs.h"
+#include "pmu_mw320.h"
 
 /* QSPI register offsets */
 #define QSPI_CNTL_OFF 0x00U
@@ -53,8 +50,8 @@
 #define QSPI_CONF_XFER_START BIT(15)
 
 /* QSPI_HDRCNT field builders */
-#define QSPI_HDRCNT(instr, addr, rm, dummy)                                   \
-    (((uint32_t)(instr) & 0x3U) | (((uint32_t)(addr) & 0x7U) << 4U) |         \
+#define QSPI_HDRCNT(instr, addr, rm, dummy)                           \
+    (((uint32_t)(instr) & 0x3U) | (((uint32_t)(addr) & 0x7U) << 4U) | \
      (((uint32_t)(rm) & 0x3U) << 8U) | (((uint32_t)(dummy) & 0x3U) << 12U))
 
 /* FLASHC hardware command types */
@@ -83,9 +80,14 @@
 #define FLASH_OP_WE_VSR 0x50U
 #define FLASH_OP_BE_32K 0x52U
 #define FLASH_OP_JEDEC_ID 0x9FU
+#define FLASH_OP_RDP 0xABU
+#define FLASH_OP_DPD 0xB9U
 #define FLASH_OP_BE_64K 0xD8U
 #define FLASH_OP_FRQIO 0xEBU
 #define FLASH_OP_FQRST 0xFFU
+
+/* >= 30 us Release from Deep Power-Down (tRES1) spin at 200 MHz */
+#define FLASH_TRES1_DELAY_NOPS 0x2000U
 
 #define FLASH_SR1_WIP BIT(0)
 #define FLASH_SR1_WEL BIT(1)
@@ -112,6 +114,14 @@ struct flash_mw320_data {
     uint32_t xip_offset;
     uint32_t jedec_id;
     uint32_t chip_size;
+    uint32_t saved_fccr;
+    uint32_t saved_fctr;
+    uint32_t saved_fcacr;
+    uint32_t saved_faoffr;
+    uint32_t saved_qspi_conf;
+    uint32_t saved_qspi_timing;
+    bool ctx_saved;
+    bool deep_power_down;
     bool initialized;
 };
 
@@ -320,8 +330,7 @@ static int qspi_ensure_quad_enabled(uintptr_t qspi_base, uint32_t jedec_id) {
 
     qspi_simple_cmd(qspi_base, FLASH_OP_WE_VSR);
     qspi_set_pins(qspi_base, QSPI_CONF_DATA_PIN_SINGLE, false);
-    if (jedec_id == FLASH_JEDEC_GD25Q32C ||
-        jedec_id == FLASH_JEDEC_GD25Q127C) {
+    if (jedec_id == FLASH_JEDEC_GD25Q32C || jedec_id == FLASH_JEDEC_GD25Q127C) {
         sys_write32(FLASH_OP_WSR2, qspi_base + QSPI_INSTR_OFF);
         qspi_start(qspi_base, true);
         qspi_write_byte(qspi_base, sr2 | FLASH_SR2_QE);
@@ -456,6 +465,10 @@ static int flash_mw320_read(const struct device* dev, off_t offset, void* data,
         return 0;
     }
 
+    if (drv->deep_power_down) {
+        return -EBUSY;
+    }
+
     if (offset < 0 || ((uint32_t)offset + len) > drv->chip_size) {
         return -EINVAL;
     }
@@ -514,6 +527,10 @@ static int flash_mw320_write(const struct device* dev, off_t offset,
         return 0;
     }
 
+    if (drv->deep_power_down) {
+        return -EBUSY;
+    }
+
     if (offset < 0 || ((uint32_t)offset + len) > drv->chip_size) {
         return -EINVAL;
     }
@@ -551,6 +568,10 @@ static int flash_mw320_erase(const struct device* dev, off_t offset,
 
     if (size == 0U) {
         return 0;
+    }
+
+    if (drv->deep_power_down) {
+        return -EBUSY;
     }
 
     if (offset < 0 || ((uint32_t)offset + size) > drv->chip_size) {
@@ -632,13 +653,91 @@ static DEVICE_API(flash, flash_mw320_api) = {
 #endif
 };
 
-static int flash_mw320_init(const struct device* dev) {
-    const struct flash_mw320_config* cfg = dev->config;
-    struct flash_mw320_data* drv = dev->data;
+static const struct flash_mw320_config flash_mw320_cfg = {
+    .flashc_base = DT_INST_REG_ADDR_BY_NAME(0, flashc),
+    .qspi_base = DT_INST_REG_ADDR_BY_NAME(0, qspi),
+    .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(0)),
+    .clock_id = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(0, id),
+};
 
-    if (drv->initialized) {
+static struct flash_mw320_data flash_mw320_drv_data;
+
+int mw320_flash_power_down(bool down) {
+    uintptr_t flashc_base = flash_mw320_cfg.flashc_base;
+    uintptr_t qspi_base = flash_mw320_cfg.qspi_base;
+
+    if (down) {
+        if (flash_mw320_drv_data.deep_power_down) {
+            return 0;
+        }
+        int rc = flashc_enter_qspi_mode(flashc_base);
+        if (rc != 0) {
+            return rc;
+        }
+        qspi_set_pins(qspi_base, QSPI_CONF_DATA_PIN_SINGLE, false);
+        qspi_simple_cmd(qspi_base, FLASH_OP_DPD);
+        flash_mw320_drv_data.deep_power_down = true;
         return 0;
     }
+
+    if (!flash_mw320_drv_data.deep_power_down) {
+        return 0;
+    }
+
+    qspi_set_pins(qspi_base, QSPI_CONF_DATA_PIN_SINGLE, false);
+    qspi_simple_cmd(qspi_base, FLASH_OP_RDP);
+    for (volatile uint32_t i = 0U; i < FLASH_TRES1_DELAY_NOPS; i++) {
+        __NOP();
+    }
+    flashc_enter_xip_mode(flashc_base);
+    flash_mw320_drv_data.deep_power_down = false;
+    return 0;
+}
+
+void mw320_flash_save_context(void) {
+    uintptr_t flashc_base = flash_mw320_cfg.flashc_base;
+    uintptr_t qspi_base = flash_mw320_cfg.qspi_base;
+
+    flash_mw320_drv_data.saved_fccr =
+        sys_read32(flashc_base + MW320_FLASHC_FCCR_OFF);
+    flash_mw320_drv_data.saved_fctr =
+        sys_read32(flashc_base + MW320_FLASHC_FCTR_OFF);
+    flash_mw320_drv_data.saved_fcacr =
+        sys_read32(flashc_base + MW320_FLASHC_FCACR_OFF);
+    flash_mw320_drv_data.saved_faoffr =
+        sys_read32(flashc_base + MW320_FLASHC_FAOFFR_OFF);
+    flash_mw320_drv_data.saved_qspi_conf =
+        sys_read32(qspi_base + QSPI_CONF_OFF);
+    flash_mw320_drv_data.saved_qspi_timing =
+        sys_read32(qspi_base + QSPI_TIMING_OFF);
+    flash_mw320_drv_data.ctx_saved = true;
+}
+
+void mw320_flash_restore_context(void) {
+    if (!flash_mw320_drv_data.ctx_saved) {
+        return;
+    }
+
+    uintptr_t flashc_base = flash_mw320_cfg.flashc_base;
+    uintptr_t qspi_base = flash_mw320_cfg.qspi_base;
+
+    sys_write32(flash_mw320_drv_data.saved_fctr,
+                flashc_base + MW320_FLASHC_FCTR_OFF);
+    sys_write32(flash_mw320_drv_data.saved_fcacr,
+                flashc_base + MW320_FLASHC_FCACR_OFF);
+    sys_write32(flash_mw320_drv_data.saved_faoffr,
+                flashc_base + MW320_FLASHC_FAOFFR_OFF);
+    sys_write32(flash_mw320_drv_data.saved_qspi_conf,
+                qspi_base + QSPI_CONF_OFF);
+    sys_write32(flash_mw320_drv_data.saved_qspi_timing,
+                qspi_base + QSPI_TIMING_OFF);
+    sys_write32(flash_mw320_drv_data.saved_fccr,
+                flashc_base + MW320_FLASHC_FCCR_OFF);
+}
+
+static int flash_mw320_hw_probe(const struct device* dev) {
+    const struct flash_mw320_config* cfg = dev->config;
+    struct flash_mw320_data* drv = dev->data;
 
     if (!device_is_ready(cfg->clock_dev)) {
         return -ENODEV;
@@ -649,6 +748,11 @@ static int flash_mw320_init(const struct device* dev) {
         return rc;
     }
 
+    /* QSPI flash uses GPIO 28..33 in VDDIO2 */
+    for (uint32_t pin = 28U; pin <= 33U; pin++) {
+        pmu_mw320_pin_ref_set(pin, true);
+    }
+
     drv->xip_offset = mw320_xip_active_offset();
 
     unsigned int key = irq_lock();
@@ -656,7 +760,8 @@ static int flash_mw320_init(const struct device* dev) {
     rc = flashc_enter_qspi_mode(cfg->flashc_base);
     if (rc == 0) {
         /* Default QSPI config: div 1, 1-byte, CPOL=0, CPHA=0, single pin */
-        sys_write32(QSPI_CONF_CLK_PRESCALE_DIV1, cfg->qspi_base + QSPI_CONF_OFF);
+        sys_write32(QSPI_CONF_CLK_PRESCALE_DIV1,
+                    cfg->qspi_base + QSPI_CONF_OFF);
         sys_write32(0U, cfg->qspi_base + QSPI_HDRCNT_OFF);
         sys_write32(0U, cfg->qspi_base + QSPI_IMR_OFF);
 
@@ -679,15 +784,71 @@ static int flash_mw320_init(const struct device* dev) {
     return rc;
 }
 
-static const struct flash_mw320_config flash_mw320_cfg = {
-    .flashc_base = DT_INST_REG_ADDR_BY_NAME(0, flashc),
-    .qspi_base = DT_INST_REG_ADDR_BY_NAME(0, qspi),
-    .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(0)),
-    .clock_id = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(0, id),
-};
+static int flash_mw320_pm_action(const struct device* dev,
+                                 enum pm_device_action action) {
+    const struct flash_mw320_config* cfg = dev->config;
+    struct flash_mw320_data* drv = dev->data;
 
-static struct flash_mw320_data flash_mw320_drv_data;
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON: {
+            if (!drv->initialized) {
+                return flash_mw320_hw_probe(dev);
+            }
+            int rc = clock_control_on(cfg->clock_dev, cfg->clock_id);
+            if (rc != 0) {
+                return rc;
+            }
+            unsigned int key = irq_lock();
+            mw320_flash_restore_context();
+            irq_unlock(key);
+            return 0;
+        }
 
-DEVICE_DT_INST_DEFINE(0, flash_mw320_init, NULL, &flash_mw320_drv_data,
-                      &flash_mw320_cfg, POST_KERNEL,
+        case PM_DEVICE_ACTION_TURN_OFF: {
+            unsigned int key = irq_lock();
+            mw320_flash_save_context();
+            irq_unlock(key);
+            return 0;
+        }
+
+        case PM_DEVICE_ACTION_SUSPEND: {
+            if (!IS_ENABLED(CONFIG_XIP)) {
+                unsigned int key = irq_lock();
+                int rc = mw320_flash_power_down(true);
+                irq_unlock(key);
+                return rc;
+            }
+            return 0;
+        }
+
+        case PM_DEVICE_ACTION_RESUME: {
+            if (clock_control_get_status(cfg->clock_dev, cfg->clock_id) !=
+                CLOCK_CONTROL_STATUS_ON) {
+                int rc = clock_control_on(cfg->clock_dev, cfg->clock_id);
+                if (rc != 0) {
+                    return rc;
+                }
+            }
+            if (drv->deep_power_down) {
+                unsigned int key = irq_lock();
+                int rc = mw320_flash_power_down(false);
+                irq_unlock(key);
+                return rc;
+            }
+            return 0;
+        }
+
+        default:
+            return -ENOTSUP;
+    }
+}
+
+static int flash_mw320_init(const struct device* dev) {
+    return pm_device_driver_init(dev, flash_mw320_pm_action);
+}
+
+PM_DEVICE_DT_INST_DEFINE(0, flash_mw320_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, flash_mw320_init, PM_DEVICE_DT_INST_GET(0),
+                      &flash_mw320_drv_data, &flash_mw320_cfg, POST_KERNEL,
                       CONFIG_FLASH_INIT_PRIORITY, &flash_mw320_api);

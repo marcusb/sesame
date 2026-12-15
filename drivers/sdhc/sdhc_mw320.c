@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Marcus Brito
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT nxp_mw320_sdhc
 
 #include <errno.h>
@@ -15,6 +10,7 @@
 #include <zephyr/drivers/sdhc.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/util.h>
 
 /* SDIOC register offsets */
@@ -91,13 +87,13 @@
 #define SDIOC_INT_AC12ERR BIT(24)
 #define SDIOC_INT_AHBTERR BIT(28)
 
-#define SDIOC_INT_CMD_ERR                                                    \
-    (SDIOC_INT_CTOERR | SDIOC_INT_CCRCERR | SDIOC_INT_CENDERR |              \
+#define SDIOC_INT_CMD_ERR                                       \
+    (SDIOC_INT_CTOERR | SDIOC_INT_CCRCERR | SDIOC_INT_CENDERR | \
      SDIOC_INT_CIDXERR)
 #define SDIOC_INT_CMD_ALL (SDIOC_INT_CMDCOMP | SDIOC_INT_CMD_ERR)
 
-#define SDIOC_INT_DATA_ERR                                                   \
-    (SDIOC_INT_DTOERR | SDIOC_INT_DCRCERR | SDIOC_INT_DENDERR |              \
+#define SDIOC_INT_DATA_ERR                                      \
+    (SDIOC_INT_DTOERR | SDIOC_INT_DCRCERR | SDIOC_INT_DENDERR | \
      SDIOC_INT_AC12ERR | SDIOC_INT_DMAINT | SDIOC_INT_AHBTERR)
 #define SDIOC_INT_DATA_ALL (SDIOC_INT_XFRCOMP | SDIOC_INT_DATA_ERR)
 
@@ -124,6 +120,7 @@ struct sdhc_mw320_data {
     void* int_user_data;
     int int_sources;
     uint32_t bus_clock;
+    uint32_t saved_cntl1;
     bool has_data;
 };
 
@@ -266,9 +263,9 @@ static int sdhc_mw320_request(const struct device* dev,
         k_timeout_t data_timeout = (xfer_data->timeout_ms > 0)
                                        ? K_MSEC(xfer_data->timeout_ms)
                                        : K_MSEC(2000);
-        uint32_t devts = k_event_wait(
-            &drv->xfer_events, EVT_DATA_DONE | EVT_DATA_ERR, false,
-            data_timeout);
+        uint32_t devts =
+            k_event_wait(&drv->xfer_events, EVT_DATA_DONE | EVT_DATA_ERR, false,
+                         data_timeout);
         if ((devts & EVT_DATA_DONE) == 0U) {
             rc = ((devts & EVT_DATA_ERR) != 0U) ? -EIO : -ETIMEDOUT;
             sdhc_mw320_error_recovery(cfg->base);
@@ -333,6 +330,7 @@ static int sdhc_mw320_set_io(const struct device* dev, struct sdhc_io* ios) {
         drv->bus_clock = ios->clock;
     }
 
+    drv->saved_cntl1 = cntl1;
     sys_write32(cntl1, cfg->base + SDIOC_CNTL1_OFF);
 
     k_mutex_unlock(&drv->lock);
@@ -455,53 +453,100 @@ static void sdhc_mw320_isr(const struct device* dev) {
     }
 }
 
+static int sdhc_mw320_pm_action(const struct device* dev,
+                                enum pm_device_action action) {
+    const struct sdhc_mw320_config* cfg = dev->config;
+    struct sdhc_mw320_data* drv = dev->data;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON: {
+            if (!device_is_ready(cfg->clock_dev)) {
+                return -ENODEV;
+            }
+            int rc = clock_control_on(cfg->clock_dev, cfg->clock_id);
+            if (rc != 0) {
+                return rc;
+            }
+
+            uint32_t cur_rate = 0U;
+            if (clock_control_get_rate(cfg->clock_dev, cfg->clock_id,
+                                       &cur_rate) == 0 &&
+                cur_rate > SDHC_MW320_MAX_FREQ) {
+                (void)clock_control_set_rate(
+                    cfg->clock_dev, cfg->clock_id,
+                    (clock_control_subsys_rate_t)SDHC_MW320_MAX_FREQ);
+            }
+
+            /* Reset command and data lines */
+            sys_write32(sys_read32(cfg->base + SDIOC_CNTL2_OFF) |
+                            SDIOC_CNTL2_CMDSWRST | SDIOC_CNTL2_DATSWRST,
+                        cfg->base + SDIOC_CNTL2_OFF);
+
+            /* Enable card clock and internal clock, max data timeout (14) */
+            uint32_t cntl2 = sys_read32(cfg->base + SDIOC_CNTL2_OFF);
+            cntl2 |= SDIOC_CNTL2_MM4CLKEN | SDIOC_CNTL2_INTCLKEN;
+            cntl2 = (cntl2 & ~SDIOC_CNTL2_DTOCNTR_MASK) |
+                    (14U << SDIOC_CNTL2_DTOCNTR_SHIFT);
+            sys_write32(cntl2, cfg->base + SDIOC_CNTL2_OFF);
+
+            uint32_t cntl1 = drv->saved_cntl1;
+            if (cntl1 == 0U) {
+                cntl1 = (sys_read32(cfg->base + SDIOC_CNTL1_OFF) &
+                         ~SDIOC_CNTL1_VLTGSEL_MASK) |
+                        SDIOC_VLTG_3V3;
+                drv->saved_cntl1 = cntl1;
+            }
+            sys_write32(cntl1, cfg->base + SDIOC_CNTL1_OFF);
+
+            /* Restore interrupt enables and clear stale status */
+            sys_write32(0U, cfg->base + SDIOC_I_SIG_EN_OFF);
+            sys_write32(0U, cfg->base + SDIOC_I_STAT_EN_OFF);
+            sys_write32(0xFFFFFFFFU, cfg->base + SDIOC_I_STAT_OFF);
+            if ((drv->int_sources & SDHC_INT_SDIO) != 0) {
+                sys_write32(SDIOC_INT_CDINT, cfg->base + SDIOC_I_STAT_EN_OFF);
+                sys_write32(SDIOC_INT_CDINT, cfg->base + SDIOC_I_SIG_EN_OFF);
+            }
+            return 0;
+        }
+
+        case PM_DEVICE_ACTION_RESUME:
+            if (clock_control_get_status(cfg->clock_dev, cfg->clock_id) !=
+                CLOCK_CONTROL_STATUS_ON) {
+                return clock_control_on(cfg->clock_dev, cfg->clock_id);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_SUSPEND:
+            if (clock_control_get_status(cfg->clock_dev, cfg->clock_id) ==
+                CLOCK_CONTROL_STATUS_ON) {
+                uint32_t busy_mask = SDIOC_STATE_CCMDINHBT |
+                                     SDIOC_STATE_DCMDINHBT |
+                                     SDIOC_STATE_DATACTV;
+                if ((sys_read32(cfg->base + SDIOC_STATE_OFF) & busy_mask) !=
+                    0U) {
+                    return -EBUSY;
+                }
+                return clock_control_off(cfg->clock_dev, cfg->clock_id);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+
+        default:
+            return -ENOTSUP;
+    }
+}
+
 static int sdhc_mw320_init(const struct device* dev) {
     const struct sdhc_mw320_config* cfg = dev->config;
     struct sdhc_mw320_data* drv = dev->data;
 
-    if (!device_is_ready(cfg->clock_dev)) {
-        return -ENODEV;
-    }
-
-    int rc = clock_control_on(cfg->clock_dev, cfg->clock_id);
-    if (rc != 0) {
-        return rc;
-    }
-
-    uint32_t cur_rate = 0U;
-    if (clock_control_get_rate(cfg->clock_dev, cfg->clock_id, &cur_rate) == 0 &&
-        cur_rate > SDHC_MW320_MAX_FREQ) {
-        (void)clock_control_set_rate(cfg->clock_dev, cfg->clock_id,
-                                     (clock_control_subsys_rate_t)SDHC_MW320_MAX_FREQ);
-    }
-
     k_mutex_init(&drv->lock);
     k_event_init(&drv->xfer_events);
 
-    /* Reset command and data lines */
-    sys_write32(sys_read32(cfg->base + SDIOC_CNTL2_OFF) | SDIOC_CNTL2_CMDSWRST |
-                    SDIOC_CNTL2_DATSWRST,
-                cfg->base + SDIOC_CNTL2_OFF);
-
-    /* Enable card clock and internal clock, set max data timeout (14) */
-    uint32_t cntl2 = sys_read32(cfg->base + SDIOC_CNTL2_OFF);
-    cntl2 |= SDIOC_CNTL2_MM4CLKEN | SDIOC_CNTL2_INTCLKEN;
-    cntl2 = (cntl2 & ~SDIOC_CNTL2_DTOCNTR_MASK) |
-            (14U << SDIOC_CNTL2_DTOCNTR_SHIFT);
-    sys_write32(cntl2, cfg->base + SDIOC_CNTL2_OFF);
-
-    /* Default 3.3V bus voltage */
-    uint32_t cntl1 = sys_read32(cfg->base + SDIOC_CNTL1_OFF);
-    cntl1 = (cntl1 & ~SDIOC_CNTL1_VLTGSEL_MASK) | SDIOC_VLTG_3V3;
-    sys_write32(cntl1, cfg->base + SDIOC_CNTL1_OFF);
-
-    /* Clear all interrupt enables & statuses */
-    sys_write32(0U, cfg->base + SDIOC_I_SIG_EN_OFF);
-    sys_write32(0U, cfg->base + SDIOC_I_STAT_EN_OFF);
-    sys_write32(0xFFFFFFFFU, cfg->base + SDIOC_I_STAT_OFF);
-
     cfg->irq_config_func(dev);
-    return 0;
+    return pm_device_driver_init(dev, sdhc_mw320_pm_action);
 }
 
 static DEVICE_API(sdhc, sdhc_mw320_api) = {
@@ -516,6 +561,7 @@ static DEVICE_API(sdhc, sdhc_mw320_api) = {
 };
 
 static void sdhc_mw320_irq_config(const struct device* dev) {
+    ARG_UNUSED(dev);
     IRQ_CONNECT(DT_INST_IRQN(0), DT_INST_IRQ(0, priority), sdhc_mw320_isr,
                 DEVICE_DT_INST_GET(0), 0);
     irq_enable(DT_INST_IRQN(0));
@@ -530,6 +576,8 @@ static const struct sdhc_mw320_config sdhc_mw320_cfg = {
 
 static struct sdhc_mw320_data sdhc_mw320_drv_data;
 
-DEVICE_DT_INST_DEFINE(0, sdhc_mw320_init, NULL, &sdhc_mw320_drv_data,
-                      &sdhc_mw320_cfg, POST_KERNEL, CONFIG_SDHC_INIT_PRIORITY,
-                      &sdhc_mw320_api);
+PM_DEVICE_DT_INST_DEFINE(0, sdhc_mw320_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, sdhc_mw320_init, PM_DEVICE_DT_INST_GET(0),
+                      &sdhc_mw320_drv_data, &sdhc_mw320_cfg, POST_KERNEL,
+                      CONFIG_SDHC_INIT_PRIORITY, &sdhc_mw320_api);

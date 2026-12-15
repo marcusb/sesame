@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Marcus Brito
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT nxp_mw320_dma
 
 #include <errno.h>
@@ -14,6 +9,7 @@
 #include <zephyr/drivers/dma.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/util.h>
 
 /* Global DMAC register offsets */
@@ -61,6 +57,10 @@ struct dma_mw320_channel {
     dma_callback_t callback;
     void* user_data;
     uint32_t width_bytes;
+    uint32_t sadr;
+    uint32_t tadr;
+    uint32_t ctrla;
+    uint32_t ctrlb;
     enum dma_channel_direction dir;
     bool busy;
 };
@@ -197,6 +197,10 @@ static int dma_mw320_config(const struct device* dev, uint32_t channel,
     data->channels[channel].callback = config->dma_callback;
     data->channels[channel].user_data = config->user_data;
     data->channels[channel].width_bytes = width_bytes;
+    data->channels[channel].sadr = (uint32_t)blk->source_address;
+    data->channels[channel].tadr = (uint32_t)blk->dest_address;
+    data->channels[channel].ctrla = ctrla;
+    data->channels[channel].ctrlb = pernum;
     data->channels[channel].dir = config->channel_direction;
 
     uint32_t bit = BIT(channel);
@@ -232,8 +236,12 @@ static int dma_mw320_reload(const struct device* dev, uint32_t channel,
     sys_write32(src, ch_base + DMAC_CH_SADR_OFF);
     sys_write32(dst, ch_base + DMAC_CH_TADR_OFF);
     uint32_t ctrla = sys_read32(ch_base + DMAC_CH_CTRLA_OFF);
-    ctrla = (ctrla & ~DMAC_CTRLA_LEN_MASK) | ((uint32_t)size & DMAC_CTRLA_LEN_MASK);
+    ctrla =
+        (ctrla & ~DMAC_CTRLA_LEN_MASK) | ((uint32_t)size & DMAC_CTRLA_LEN_MASK);
     sys_write32(ctrla, ch_base + DMAC_CH_CTRLA_OFF);
+    data->channels[channel].sadr = src;
+    data->channels[channel].tadr = dst;
+    data->channels[channel].ctrla = ctrla;
 
     irq_unlock(key);
     return 0;
@@ -341,9 +349,90 @@ static void dma_mw320_isr(const struct device* dev) {
         ch_state->busy = false;
 
         if (ch_state->callback != NULL) {
-            int status = ((err_any & BIT(ch)) != 0U) ? -EIO : DMA_STATUS_COMPLETE;
+            int status =
+                ((err_any & BIT(ch)) != 0U) ? -EIO : DMA_STATUS_COMPLETE;
             ch_state->callback(dev, ch_state->user_data, ch, status);
         }
+    }
+}
+
+static int dma_mw320_pm_action(const struct device* dev,
+                               enum pm_device_action action) {
+    const struct dma_mw320_config* cfg = dev->config;
+    struct dma_mw320_data* data = dev->data;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON: {
+            if (!device_is_ready(cfg->clock_dev)) {
+                return -ENODEV;
+            }
+            int rc = clock_control_on(cfg->clock_dev, cfg->clock_id);
+            if (rc != 0) {
+                return rc;
+            }
+
+            uint32_t int_mask = 0U;
+            sys_write32(0U, cfg->base + DMAC_MASK_BLOCKINT_OFF);
+            sys_write32(0U, cfg->base + DMAC_MASK_TFRINT_OFF);
+            sys_write32(0U, cfg->base + DMAC_MASK_BUSERRINT_OFF);
+            sys_write32(0U, cfg->base + DMAC_MASK_ADDRERRINT_OFF);
+            sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_BLOCKINT_OFF);
+            sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_TFRINT_OFF);
+            sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_BUSERRINT_OFF);
+            sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_ADDRERRINT_OFF);
+            sys_write32(DMAC_DEFAULT_ACK_DELAY, cfg->base + DMAC_ACK_DELAY_OFF);
+
+            for (uint32_t ch = 0U; ch < DMAC_NUM_CHANNELS; ch++) {
+                if (data->channels[ch].width_bytes != 0U) {
+                    uintptr_t ch_base = DMAC_CH_BASE(cfg->base, ch);
+                    sys_write32(data->channels[ch].sadr,
+                                ch_base + DMAC_CH_SADR_OFF);
+                    sys_write32(data->channels[ch].tadr,
+                                ch_base + DMAC_CH_TADR_OFF);
+                    sys_write32(data->channels[ch].ctrla,
+                                ch_base + DMAC_CH_CTRLA_OFF);
+                    sys_write32(data->channels[ch].ctrlb,
+                                ch_base + DMAC_CH_CTRLB_OFF);
+                    int_mask |= BIT(ch);
+                }
+            }
+
+            if (int_mask != 0U) {
+                sys_write32(int_mask, cfg->base + DMAC_MASK_TFRINT_OFF);
+                sys_write32(int_mask, cfg->base + DMAC_MASK_BUSERRINT_OFF);
+                sys_write32(int_mask, cfg->base + DMAC_MASK_ADDRERRINT_OFF);
+            }
+            return 0;
+        }
+
+        case PM_DEVICE_ACTION_RESUME:
+            if (clock_control_get_status(cfg->clock_dev, cfg->clock_id) !=
+                CLOCK_CONTROL_STATUS_ON) {
+                return clock_control_on(cfg->clock_dev, cfg->clock_id);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_SUSPEND: {
+            unsigned int key = irq_lock();
+            for (uint32_t ch = 0U; ch < DMAC_NUM_CHANNELS; ch++) {
+                if (data->channels[ch].busy) {
+                    irq_unlock(key);
+                    return -EBUSY;
+                }
+            }
+            irq_unlock(key);
+            if (clock_control_get_status(cfg->clock_dev, cfg->clock_id) ==
+                CLOCK_CONTROL_STATUS_ON) {
+                return clock_control_off(cfg->clock_dev, cfg->clock_id);
+            }
+            return 0;
+        }
+
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+
+        default:
+            return -ENOTSUP;
     }
 }
 
@@ -351,33 +440,12 @@ static int dma_mw320_init(const struct device* dev) {
     const struct dma_mw320_config* cfg = dev->config;
     struct dma_mw320_data* data = dev->data;
 
-    if (!device_is_ready(cfg->clock_dev)) {
-        return -ENODEV;
-    }
-
-    int rc = clock_control_on(cfg->clock_dev, cfg->clock_id);
-    if (rc != 0) {
-        return rc;
-    }
-
-    /* Mask and clear all interrupts */
-    sys_write32(0U, cfg->base + DMAC_MASK_BLOCKINT_OFF);
-    sys_write32(0U, cfg->base + DMAC_MASK_TFRINT_OFF);
-    sys_write32(0U, cfg->base + DMAC_MASK_BUSERRINT_OFF);
-    sys_write32(0U, cfg->base + DMAC_MASK_ADDRERRINT_OFF);
-    sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_BLOCKINT_OFF);
-    sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_TFRINT_OFF);
-    sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_BUSERRINT_OFF);
-    sys_write32(0xFFFFFFFFU, cfg->base + DMAC_STATUS_ADDRERRINT_OFF);
-
-    sys_write32(DMAC_DEFAULT_ACK_DELAY, cfg->base + DMAC_ACK_DELAY_OFF);
-
     data->ctx.magic = DMA_MAGIC;
     data->ctx.atomic = data->channels_atomic;
     data->ctx.dma_channels = DMAC_NUM_CHANNELS;
 
     cfg->irq_config_func(dev);
-    return 0;
+    return pm_device_driver_init(dev, dma_mw320_pm_action);
 }
 
 static DEVICE_API(dma, dma_mw320_api) = {
@@ -389,6 +457,7 @@ static DEVICE_API(dma, dma_mw320_api) = {
 };
 
 static void dma_mw320_irq_config(const struct device* dev) {
+    ARG_UNUSED(dev);
     IRQ_CONNECT(DT_INST_IRQN(0), DT_INST_IRQ(0, priority), dma_mw320_isr,
                 DEVICE_DT_INST_GET(0), 0);
     irq_enable(DT_INST_IRQN(0));
@@ -403,6 +472,8 @@ static const struct dma_mw320_config dma_mw320_cfg = {
 
 static struct dma_mw320_data dma_mw320_drv_data;
 
-DEVICE_DT_INST_DEFINE(0, dma_mw320_init, NULL, &dma_mw320_drv_data,
-                      &dma_mw320_cfg, POST_KERNEL, CONFIG_DMA_INIT_PRIORITY,
-                      &dma_mw320_api);
+PM_DEVICE_DT_INST_DEFINE(0, dma_mw320_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, dma_mw320_init, PM_DEVICE_DT_INST_GET(0),
+                      &dma_mw320_drv_data, &dma_mw320_cfg, POST_KERNEL,
+                      CONFIG_DMA_INIT_PRIORITY, &dma_mw320_api);

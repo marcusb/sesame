@@ -8,6 +8,7 @@
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 
@@ -656,14 +657,97 @@ static int clock_control_mw320_set_rate(const struct device* dev,
     return -ENOTSUP;
 }
 
+struct mw320_clock_context {
+    uint32_t peri_clk_en;
+    uint32_t uart_fast_div;
+    uint32_t uart_slow_div;
+    uint32_t uart_clk_sel;
+    uint32_t core_clk_div;
+    uint32_t peri0_clk_div;
+    uint32_t peri1_clk_div;
+    uint32_t peri2_clk_div;
+    uint32_t peri_clk_src;
+    uint32_t gpt_ctrl[4];
+    uint32_t aon_clk_ctrl;
+    uint32_t peri3_ctrl;
+    bool valid;
+};
+
+static struct mw320_clock_context s_clk_ctx;
+
+void mw320_clock_save_context(void) {
+    k_spinlock_key_t key = pmu_mw320_lock();
+    uintptr_t base = MW320_PMU_BASE;
+
+    s_clk_ctx.peri_clk_en = sys_read32(base + MW320_PMU_PERI_CLK_EN_OFF);
+    s_clk_ctx.uart_fast_div = sys_read32(base + MW320_PMU_UART_FAST_DIV_OFF);
+    s_clk_ctx.uart_slow_div = sys_read32(base + MW320_PMU_UART_SLOW_DIV_OFF);
+    s_clk_ctx.uart_clk_sel = sys_read32(base + MW320_PMU_UART_CLK_SEL_OFF);
+    s_clk_ctx.core_clk_div = sys_read32(base + MW320_PMU_CORE_CLK_DIV_OFF);
+    s_clk_ctx.peri0_clk_div = sys_read32(base + MW320_PMU_PERI0_CLK_DIV_OFF);
+    s_clk_ctx.peri1_clk_div = sys_read32(base + MW320_PMU_PERI1_CLK_DIV_OFF);
+    s_clk_ctx.peri2_clk_div = sys_read32(base + MW320_PMU_PERI2_CLK_DIV_OFF);
+    s_clk_ctx.peri_clk_src = sys_read32(base + MW320_PMU_PERI_CLK_SRC_OFF);
+    for (uint32_t i = 0U; i < 4U; i++) {
+        s_clk_ctx.gpt_ctrl[i] =
+            sys_read32(base + MW320_PMU_GPT0_CTRL_OFF + (i * 4U));
+    }
+    s_clk_ctx.aon_clk_ctrl = sys_read32(base + MW320_PMU_AON_CLK_CTRL_OFF);
+    s_clk_ctx.peri3_ctrl = sys_read32(base + MW320_PMU_PERI3_CTRL_OFF);
+    s_clk_ctx.valid = true;
+
+    pmu_mw320_unlock(key);
+}
+
+void mw320_clock_restore_context(void) {
+    k_spinlock_key_t key = pmu_mw320_lock();
+
+    if (!s_clk_ctx.valid) {
+        pmu_mw320_unlock(key);
+        return;
+    }
+
+    uintptr_t base = MW320_PMU_BASE;
+    sys_write32(s_clk_ctx.uart_fast_div, base + MW320_PMU_UART_FAST_DIV_OFF);
+    sys_write32(s_clk_ctx.uart_slow_div, base + MW320_PMU_UART_SLOW_DIV_OFF);
+    sys_write32(s_clk_ctx.uart_clk_sel, base + MW320_PMU_UART_CLK_SEL_OFF);
+    sys_write32(s_clk_ctx.core_clk_div, base + MW320_PMU_CORE_CLK_DIV_OFF);
+    sys_write32(s_clk_ctx.peri0_clk_div, base + MW320_PMU_PERI0_CLK_DIV_OFF);
+    sys_write32(s_clk_ctx.peri1_clk_div, base + MW320_PMU_PERI1_CLK_DIV_OFF);
+    sys_write32(s_clk_ctx.peri2_clk_div, base + MW320_PMU_PERI2_CLK_DIV_OFF);
+    sys_write32(s_clk_ctx.peri_clk_src, base + MW320_PMU_PERI_CLK_SRC_OFF);
+    for (uint32_t i = 0U; i < 4U; i++) {
+        sys_write32(s_clk_ctx.gpt_ctrl[i],
+                    base + MW320_PMU_GPT0_CTRL_OFF + (i * 4U));
+    }
+    sys_write32(s_clk_ctx.aon_clk_ctrl, base + MW320_PMU_AON_CLK_CTRL_OFF);
+    sys_write32(s_clk_ctx.peri3_ctrl, base + MW320_PMU_PERI3_CTRL_OFF);
+    sys_write32(s_clk_ctx.peri_clk_en, base + MW320_PMU_PERI_CLK_EN_OFF);
+
+    pmu_mw320_unlock(key);
+}
+
+static int clock_control_mw320_pm_action(const struct device* dev,
+                                         enum pm_device_action action) {
+    ARG_UNUSED(dev);
+
+    switch (action) {
+        case PM_DEVICE_ACTION_RESUME:
+        case PM_DEVICE_ACTION_SUSPEND:
+        case PM_DEVICE_ACTION_TURN_ON:
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+        default:
+            return -ENOTSUP;
+    }
+}
+
 static int clock_control_mw320_init(const struct device* dev) {
 #ifndef CONFIG_XIP
     const struct mw320_clock_config* cfg = dev->config;
     mw320_clock_init_ram_boot(cfg->base);
-#else
-    ARG_UNUSED(dev);
 #endif
-    return 0;
+    return pm_device_driver_init(dev, clock_control_mw320_pm_action);
 }
 
 static DEVICE_API(clock_control, clock_control_mw320_api) = {
@@ -678,14 +762,15 @@ static DEVICE_API(clock_control, clock_control_mw320_api) = {
     COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, reg), (DT_INST_REG_ADDR(inst)), \
                 (DT_REG_ADDR(DT_INST_PARENT(inst))))
 
-#define MW320_CLOCK_INIT(inst)                                        \
-    static const struct mw320_clock_config mw320_clock_cfg_##inst = { \
-        .base = MW320_CLOCK_BASE(inst),                               \
-        .xtal_hz = DT_INST_PROP_OR(inst, clock_frequency, 38400000),  \
-    };                                                                \
-    DEVICE_DT_INST_DEFINE(inst, clock_control_mw320_init, NULL, NULL, \
-                          &mw320_clock_cfg_##inst, PRE_KERNEL_1,      \
-                          CONFIG_CLOCK_CONTROL_INIT_PRIORITY,         \
-                          &clock_control_mw320_api);
+#define MW320_CLOCK_INIT(inst)                                             \
+    static const struct mw320_clock_config mw320_clock_cfg_##inst = {      \
+        .base = MW320_CLOCK_BASE(inst),                                    \
+        .xtal_hz = DT_INST_PROP_OR(inst, clock_frequency, 38400000),       \
+    };                                                                     \
+    PM_DEVICE_DT_INST_DEFINE(inst, clock_control_mw320_pm_action);         \
+    DEVICE_DT_INST_DEFINE(                                                 \
+        inst, clock_control_mw320_init, PM_DEVICE_DT_INST_GET(inst), NULL, \
+        &mw320_clock_cfg_##inst, PRE_KERNEL_1,                             \
+        CONFIG_CLOCK_CONTROL_INIT_PRIORITY, &clock_control_mw320_api);
 
 DT_INST_FOREACH_STATUS_OKAY(MW320_CLOCK_INIT)

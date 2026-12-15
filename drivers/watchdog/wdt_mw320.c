@@ -8,6 +8,7 @@
 #include <zephyr/drivers/reset.h>
 #include <zephyr/drivers/watchdog.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 
@@ -42,6 +43,7 @@ struct wdt_mw320_data {
     uint8_t timeout_val;
     uint32_t wdt_freq;
     bool configured;
+    bool armed;
 };
 
 static struct wdt_mw320_data s_wdt_data;
@@ -86,12 +88,14 @@ static int wdt_mw320_setup(const struct device* dev, uint8_t options) {
     cr &= ~(WDT_CR_RMOD_MASK | WDT_CR_RPL_MASK | WDT_CR_EN);
     cr |= WDT_CR_RPL_8PCLK | WDT_CR_EN;
     sys_write32(cr, wdt_cfg->base + WDT_CR_OFF);
+    data->armed = true;
 
     return 0;
 }
 
 static int wdt_mw320_disable(const struct device* dev) {
     const struct wdt_mw320_config* wdt_cfg = dev->config;
+    struct wdt_mw320_data* data = dev->data;
 
 #ifdef CONFIG_RESET
     if (wdt_cfg->reset.dev != NULL) {
@@ -105,6 +109,7 @@ static int wdt_mw320_disable(const struct device* dev) {
     }
 #endif
     sys_write32(0U, wdt_cfg->base + WDT_CR_OFF);
+    data->armed = false;
     return 0;
 }
 
@@ -181,16 +186,64 @@ static DEVICE_API(wdt, wdt_mw320_api) = {
     .feed = wdt_mw320_feed,
 };
 
-static int wdt_mw320_init(const struct device* dev) {
-#ifdef CONFIG_RESET
+static int wdt_mw320_pm_action(const struct device* dev,
+                               enum pm_device_action action) {
     const struct wdt_mw320_config* wdt_cfg = dev->config;
-    if (wdt_cfg->reset.dev != NULL && !device_is_ready(wdt_cfg->reset.dev)) {
-        return -ENODEV;
-    }
-#else
-    ARG_UNUSED(dev);
+    struct wdt_mw320_data* data = dev->data;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON:
+#ifdef CONFIG_RESET
+            if (wdt_cfg->reset.dev != NULL &&
+                !device_is_ready(wdt_cfg->reset.dev)) {
+                return -ENODEV;
+            }
 #endif
-    return 0;
+            if (data->armed) {
+                int err = wdt_mw320_setup(dev, 0U);
+                if (err < 0) {
+                    return err;
+                }
+                return wdt_mw320_feed(dev, 0);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_RESUME:
+            if (data->armed) {
+                if (clock_control_get_status(wdt_cfg->clock_dev,
+                                             wdt_cfg->wdt_clock_subsys) !=
+                    CLOCK_CONTROL_STATUS_ON) {
+                    int err = clock_control_on(wdt_cfg->clock_dev,
+                                               wdt_cfg->wdt_clock_subsys);
+                    if (err < 0) {
+                        return err;
+                    }
+                }
+                return wdt_mw320_feed(dev, 0);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_SUSPEND:
+            if (data->armed &&
+                clock_control_get_status(wdt_cfg->clock_dev,
+                                         wdt_cfg->wdt_clock_subsys) ==
+                    CLOCK_CONTROL_STATUS_ON) {
+                (void)wdt_mw320_feed(dev, 0);
+                return clock_control_off(wdt_cfg->clock_dev,
+                                         wdt_cfg->wdt_clock_subsys);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+
+        default:
+            return -ENOTSUP;
+    }
+}
+
+static int wdt_mw320_init(const struct device* dev) {
+    return pm_device_driver_init(dev, wdt_mw320_pm_action);
 }
 
 static const struct wdt_mw320_config wdt_mw320_config_0 = {
@@ -205,6 +258,8 @@ static const struct wdt_mw320_config wdt_mw320_config_0 = {
 #endif
 };
 
-DEVICE_DT_INST_DEFINE(0, wdt_mw320_init, NULL, &s_wdt_data, &wdt_mw320_config_0,
-                      POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEVICE,
-                      &wdt_mw320_api);
+PM_DEVICE_DT_INST_DEFINE(0, wdt_mw320_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, wdt_mw320_init, PM_DEVICE_DT_INST_GET(0), &s_wdt_data,
+                      &wdt_mw320_config_0, POST_KERNEL,
+                      CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &wdt_mw320_api);

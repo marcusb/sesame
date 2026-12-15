@@ -109,6 +109,8 @@ int wifi_sdio_bus_init(const struct device* sdhc_dev,
                        wifi_sdio_rx_data_cb_t rx_cb,
                        wifi_sdio_event_cb_t evt_cb, void* cb_user_data);
 
+void wifi_sdio_bus_shutdown(void);
+
 int wifi_sdio_download_firmware(wifi_mw320_fw_read_cb_t read_cb,
                                 size_t max_size, void* user_data,
                                 bool* was_already_ready);

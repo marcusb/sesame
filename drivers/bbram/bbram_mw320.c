@@ -11,6 +11,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/bbram.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/util.h>
 
 LOG_MODULE_REGISTER(bbram_mw320, CONFIG_BBRAM_LOG_LEVEL);
@@ -88,19 +89,34 @@ static DEVICE_API(bbram, bbram_mw320_driver_api) = {
     .get_size = bbram_mw320_get_size,
 };
 
-static int bbram_mw320_init(const struct device* dev) {
+static int bbram_mw320_pm_action(const struct device* dev,
+                                 enum pm_device_action action) {
     ARG_UNUSED(dev);
-    return 0;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_RESUME:
+        case PM_DEVICE_ACTION_SUSPEND:
+        case PM_DEVICE_ACTION_TURN_ON:
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+        default:
+            return -ENOTSUP;
+    }
 }
 
-#define BBRAM_MW320_INIT(n)                                           \
-    static const struct bbram_mw320_config bbram_mw320_config_##n = { \
-        .base_addr = DT_INST_REG_ADDR(n),                             \
-        .size = DT_INST_REG_SIZE(n),                                  \
-    };                                                                \
-                                                                      \
-    DEVICE_DT_INST_DEFINE(                                            \
-        n, bbram_mw320_init, NULL, NULL, &bbram_mw320_config_##n,     \
-        PRE_KERNEL_1, CONFIG_BBRAM_INIT_PRIORITY, &bbram_mw320_driver_api);
+static int bbram_mw320_init(const struct device* dev) {
+    return pm_device_driver_init(dev, bbram_mw320_pm_action);
+}
+
+#define BBRAM_MW320_INIT(n)                                                    \
+    static const struct bbram_mw320_config bbram_mw320_config_##n = {          \
+        .base_addr = DT_INST_REG_ADDR(n),                                      \
+        .size = DT_INST_REG_SIZE(n),                                           \
+    };                                                                         \
+    PM_DEVICE_DT_INST_DEFINE(n, bbram_mw320_pm_action);                        \
+    DEVICE_DT_INST_DEFINE(n, bbram_mw320_init, PM_DEVICE_DT_INST_GET(n), NULL, \
+                          &bbram_mw320_config_##n, PRE_KERNEL_1,               \
+                          CONFIG_BBRAM_INIT_PRIORITY,                          \
+                          &bbram_mw320_driver_api);
 
 DT_INST_FOREACH_STATUS_OKAY(BBRAM_MW320_INIT)

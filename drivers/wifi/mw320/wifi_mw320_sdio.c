@@ -45,6 +45,7 @@ static uint8_t curr_wr_port = 1U;
 static uint8_t curr_rd_port = 1U;
 static uint8_t cmd_seq_num;
 static bool rx_thread_started;
+static volatile bool sdio_bus_active;
 
 /* Pending synchronous HostCmd waiter state (protected by cmd_wait_lock) */
 static struct {
@@ -346,13 +347,23 @@ static void sdio_rx_thread_fn(void* p1, void* p2, void* p3) {
     ARG_UNUSED(p3);
 
     while (true) {
-        bool cmd_inflight;
-        k_mutex_lock(&cmd_wait_lock, K_FOREVER);
-        cmd_inflight = cmd_waiter.active;
-        k_mutex_unlock(&cmd_wait_lock);
+        if (!sdio_bus_active) {
+            (void)k_sem_take(&sdio_int_sem, K_FOREVER);
+            if (!sdio_bus_active) {
+                continue;
+            }
+        } else {
+            bool cmd_inflight;
+            k_mutex_lock(&cmd_wait_lock, K_FOREVER);
+            cmd_inflight = cmd_waiter.active;
+            k_mutex_unlock(&cmd_wait_lock);
 
-        (void)k_sem_take(&sdio_int_sem,
-                         cmd_inflight ? K_MSEC(20) : K_MSEC(250));
+            (void)k_sem_take(&sdio_int_sem,
+                             cmd_inflight ? K_MSEC(20) : K_MSEC(250));
+            if (!sdio_bus_active) {
+                continue;
+            }
+        }
 
         uint32_t desync_retries = 0U;
         while (true) {
@@ -456,7 +467,9 @@ static void sdio_rx_thread_fn(void* p1, void* p2, void* p3) {
             desync_retries = 0U;
         }
 
-        sdio_arm_card_interrupt();
+        if (sdio_bus_active) {
+            sdio_arm_card_interrupt();
+        }
     }
 }
 
@@ -700,6 +713,7 @@ int wifi_sdio_bus_init(const struct device* sdhc_dev,
 }
 
 static void sdio_ensure_rx_thread_running(void) {
+    sdio_bus_active = true;
     if (!rx_thread_started) {
         rx_thread_started = true;
         k_thread_create(
@@ -710,6 +724,16 @@ static void sdio_ensure_rx_thread_running(void) {
     }
     sdio_arm_card_interrupt();
     k_sem_give(&sdio_int_sem);
+}
+
+void wifi_sdio_bus_shutdown(void) {
+    sdio_bus_active = false;
+    if (g_sdhc_dev != NULL) {
+        (void)sdhc_disable_interrupt(g_sdhc_dev, SDHC_INT_SDIO);
+    }
+    if (rx_thread_started) {
+        k_sem_give(&sdio_int_sem);
+    }
 }
 
 int wifi_sdio_download_firmware(wifi_mw320_fw_read_cb_t read_cb,

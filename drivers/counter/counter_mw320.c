@@ -15,8 +15,11 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
+
+#include "pmu_mw320.h"
 
 LOG_MODULE_REGISTER(counter_mw320, CONFIG_COUNTER_LOG_LEVEL);
 
@@ -234,6 +237,7 @@ static void counter_mw320_isr(const struct device* dev) {
     uint32_t status = sys_read32(config->base + RTC_INT_RAW_REG_OFF);
 
     if ((status & RTC_INT_ALARM) != 0U) {
+        pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
         rtc_disable_irqs(config->base, RTC_INT_ALARM);
         sys_write32(RTC_INT_ALARM, config->base + RTC_INT_RAW_REG_OFF);
 
@@ -257,40 +261,68 @@ static void counter_mw320_isr(const struct device* dev) {
     }
 }
 
+static int counter_mw320_pm_action(const struct device* dev,
+                                   enum pm_device_action action) {
+    const struct counter_mw320_config* config = dev->config;
+    struct counter_mw320_data* data = dev->data;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON: {
+            if (!device_is_ready(config->clock_dev)) {
+                return -ENODEV;
+            }
+            int err = clock_control_on(config->clock_dev, config->clock_subsys);
+            if (err < 0) {
+                return err;
+            }
+
+            if ((sys_read32(config->base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) ==
+                0U) {
+                while ((sys_read32(config->base + RTC_CNT_EN_REG_OFF) &
+                        RTC_STS_RESETN) == 0U) {
+                }
+                sys_write32(RTC_CNT_CNTL_AUTO_UPDATE,
+                            config->base + RTC_CNT_CNTL_REG_OFF);
+                sys_write32(((uint32_t)config->clk_div << RTC_CLK_DIV_SHIFT) &
+                                RTC_CLK_DIV_MASK,
+                            config->base + RTC_CLK_CNTL_REG_OFF);
+                sys_write32(config->info.max_top_value,
+                            config->base + RTC_CNT_UPP_VAL_REG_OFF);
+                rtc_reset_hw(config->base);
+            }
+
+            counter_mw320_start(dev);
+            return 0;
+        }
+
+        case PM_DEVICE_ACTION_SUSPEND:
+            if (data->alarm_callback != NULL ||
+                pm_device_wakeup_is_enabled(dev)) {
+                pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
+                pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, true);
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_RESUME:
+            if ((pmu_mw320_wakeup_get_status() & PMU_MW320_WAKEUP_RTC) != 0U) {
+                pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
+            }
+            pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, false);
+            return 0;
+
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+
+        default:
+            return -ENOTSUP;
+    }
+}
+
 static int counter_mw320_init(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
-    int err;
-
-    if (!device_is_ready(config->clock_dev)) {
-        return -ENODEV;
-    }
-
-    /* Enable XTAL32K and attach to RTC */
-    err = clock_control_on(config->clock_dev, config->clock_subsys);
-    if (err < 0) {
-        return err;
-    }
-
-    /* Reconfigure only if counter is not already running (preserve time across
-     * warm reset) */
-    if ((sys_read32(config->base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RUN) == 0U) {
-        while ((sys_read32(config->base + RTC_CNT_EN_REG_OFF) &
-                RTC_STS_RESETN) == 0U) {
-        }
-        sys_write32(RTC_CNT_CNTL_AUTO_UPDATE,
-                    config->base + RTC_CNT_CNTL_REG_OFF);
-        sys_write32(((uint32_t)config->clk_div << RTC_CLK_DIV_SHIFT) &
-                        RTC_CLK_DIV_MASK,
-                    config->base + RTC_CLK_CNTL_REG_OFF);
-        sys_write32(config->info.max_top_value,
-                    config->base + RTC_CNT_UPP_VAL_REG_OFF);
-        rtc_reset_hw(config->base);
-    }
 
     config->irq_config_func(dev);
-    counter_mw320_start(dev);
-
-    return 0;
+    return pm_device_driver_init(dev, counter_mw320_pm_action);
 }
 
 static DEVICE_API(counter, counter_mw320_driver_api) = {
@@ -327,12 +359,14 @@ static DEVICE_API(counter, counter_mw320_driver_api) = {
                                                                                \
     static struct counter_mw320_data counter_mw320_data_##n;                   \
                                                                                \
-    DEVICE_DT_INST_DEFINE(n, counter_mw320_init, NULL,                         \
+    PM_DEVICE_DT_INST_DEFINE(n, counter_mw320_pm_action);                      \
+    DEVICE_DT_INST_DEFINE(n, counter_mw320_init, PM_DEVICE_DT_INST_GET(n),     \
                           &counter_mw320_data_##n, &counter_mw320_config_##n,  \
                           POST_KERNEL, CONFIG_COUNTER_INIT_PRIORITY,           \
                           &counter_mw320_driver_api);                          \
                                                                                \
     static void counter_mw320_irq_config_##n(const struct device* dev) {       \
+        ARG_UNUSED(dev);                                                       \
         IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority),                 \
                     counter_mw320_isr, DEVICE_DT_INST_GET(n), 0);              \
         irq_enable(DT_INST_IRQN(n));                                           \

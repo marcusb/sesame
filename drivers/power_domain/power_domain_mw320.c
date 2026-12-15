@@ -198,6 +198,7 @@ static int mw320_pd_pm_action(const struct device* dev,
                 mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON, true);
             } else if (cfg->domain == MW320_PD_MCU) {
                 if (mw320_mcu_loses_power_on_suspend()) {
+                    mw320_clock_restore_context();
                     mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON,
                                              true);
                 }
@@ -214,6 +215,7 @@ static int mw320_pd_pm_action(const struct device* dev,
                 if (mw320_mcu_loses_power_on_suspend()) {
                     mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_OFF,
                                              true);
+                    mw320_clock_save_context();
                 }
             } else {
                 mw320_pd_pad_disable(cfg);
@@ -221,17 +223,21 @@ static int mw320_pd_pm_action(const struct device* dev,
             return 0;
 
         case PM_DEVICE_ACTION_TURN_ON:
-            if (cfg->domain == MW320_PD_MCU ||
-                (cfg->domain >= MW320_PD_VDDIO0 &&
-                 cfg->domain <= MW320_PD_VDDIO3)) {
+            if (cfg->domain == MW320_PD_MCU) {
+                mw320_clock_restore_context();
+                mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON, false);
+            } else if (cfg->domain >= MW320_PD_VDDIO0 &&
+                       cfg->domain <= MW320_PD_VDDIO3) {
                 mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON, false);
             }
             return 0;
 
         case PM_DEVICE_ACTION_TURN_OFF:
-            if (cfg->domain == MW320_PD_MCU ||
-                (cfg->domain >= MW320_PD_VDDIO0 &&
-                 cfg->domain <= MW320_PD_VDDIO3)) {
+            if (cfg->domain == MW320_PD_MCU) {
+                mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_OFF, false);
+                mw320_clock_save_context();
+            } else if (cfg->domain >= MW320_PD_VDDIO0 &&
+                       cfg->domain <= MW320_PD_VDDIO3) {
                 mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_OFF, false);
             }
             return 0;

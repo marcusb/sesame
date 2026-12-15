@@ -1,8 +1,3 @@
-/*
- * Copyright (c) 2026 Marcus Brito
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT nxp_mw320_crc
 
 #include <errno.h>
@@ -11,6 +6,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/crc.h>
 #include <zephyr/kernel.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/util.h>
 
 /* CRC register offsets */
@@ -126,9 +122,16 @@ static int crc_mw320_update(const struct device* dev, struct crc_ctx* ctx,
         size_t off = (4U * i) + tail;
         uint32_t w;
         if (i == 0U && ieee32) {
-            uint8_t w0 = (off == 0U) ? b0 : (off == 1U) ? b1 : (off == 2U) ? b2 : b3;
-            uint8_t w1 = (off + 1U < 4U) ? ((off + 1U == 1U) ? b1 : (off + 1U == 2U) ? b2 : b3) : bytes[off + 1U];
-            uint8_t w2 = (off + 2U < 4U) ? ((off + 2U == 2U) ? b2 : b3) : bytes[off + 2U];
+            uint8_t w0 = (off == 0U)   ? b0
+                         : (off == 1U) ? b1
+                         : (off == 2U) ? b2
+                                       : b3;
+            uint8_t w1 = (off + 1U < 4U) ? ((off + 1U == 1U)   ? b1
+                                            : (off + 1U == 2U) ? b2
+                                                               : b3)
+                                         : bytes[off + 1U];
+            uint8_t w2 = (off + 2U < 4U) ? ((off + 2U == 2U) ? b2 : b3)
+                                         : bytes[off + 2U];
             uint8_t w3 = (off + 3U < 4U) ? b3 : bytes[off + 3U];
             w = (uint32_t)w0 | ((uint32_t)w1 << 8U) | ((uint32_t)w2 << 16U) |
                 ((uint32_t)w3 << 24U);
@@ -167,15 +170,30 @@ static int crc_mw320_finish(const struct device* dev, struct crc_ctx* ctx) {
     return 0;
 }
 
-static int crc_mw320_init(const struct device* dev) {
+static int crc_mw320_pm_action(const struct device* dev,
+                               enum pm_device_action action) {
     const struct crc_mw320_config* cfg = dev->config;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_ON:
+            sys_write32(0U, cfg->base + CRC_CTRL_OFF);
+            sys_write32(1U, cfg->base + CRC_IMR_OFF);
+            sys_write32(1U, cfg->base + CRC_ICR_OFF);
+            return 0;
+        case PM_DEVICE_ACTION_RESUME:
+        case PM_DEVICE_ACTION_SUSPEND:
+        case PM_DEVICE_ACTION_TURN_OFF:
+            return 0;
+        default:
+            return -ENOTSUP;
+    }
+}
+
+static int crc_mw320_init(const struct device* dev) {
     struct crc_mw320_data* data = dev->data;
 
     k_mutex_init(&data->lock);
-    sys_write32(0U, cfg->base + CRC_CTRL_OFF);
-    sys_write32(1U, cfg->base + CRC_IMR_OFF);
-    sys_write32(1U, cfg->base + CRC_ICR_OFF);
-    return 0;
+    return pm_device_driver_init(dev, crc_mw320_pm_action);
 }
 
 static DEVICE_API(crc, crc_mw320_api) = {
@@ -190,6 +208,8 @@ static const struct crc_mw320_config crc_mw320_cfg = {
 
 static struct crc_mw320_data crc_mw320_drv_data;
 
-DEVICE_DT_INST_DEFINE(0, crc_mw320_init, NULL, &crc_mw320_drv_data,
-                      &crc_mw320_cfg, POST_KERNEL,
+PM_DEVICE_DT_INST_DEFINE(0, crc_mw320_pm_action);
+
+DEVICE_DT_INST_DEFINE(0, crc_mw320_init, PM_DEVICE_DT_INST_GET(0),
+                      &crc_mw320_drv_data, &crc_mw320_cfg, POST_KERNEL,
                       CONFIG_CRC_DRIVER_INIT_PRIORITY, &crc_mw320_api);

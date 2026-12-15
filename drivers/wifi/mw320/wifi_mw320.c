@@ -12,6 +12,7 @@
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/wifi_mgmt.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
@@ -82,6 +83,14 @@ struct wifi_mw320_data {
     /* Latest ADDBA request to decline */
     struct wifi_mw320_addba_req pending_addba;
     bool has_pending_addba;
+
+    /* Saved firmware source for automatic reload across WPM2 -> WPM0 */
+    const struct device* fw_flash_dev;
+    off_t fw_flash_offset;
+    wifi_mw320_fw_read_cb_t fw_read_cb;
+    void* fw_user_data;
+    size_t fw_max_size;
+    bool reload_on_resume;
 };
 
 K_THREAD_STACK_DEFINE(wifi_mgmt_wq_stack, CONFIG_WIFI_MW320_MGMT_STACK_SIZE);
@@ -973,6 +982,65 @@ static const struct net_wifi_mgmt_offload wifi_mw320_api = {
     .wifi_mgmt_api = &wifi_mw320_mgmt_ops,
 };
 
+struct flash_fw_ctx {
+    const struct device* flash_dev;
+    off_t base_offset;
+};
+
+static int flash_fw_read_cb(size_t offset, void* buf, size_t len,
+                            void* user_data) {
+    const struct flash_fw_ctx* ctx = user_data;
+    return flash_read(ctx->flash_dev, ctx->base_offset + (off_t)offset, buf,
+                      len);
+}
+
+static int wifi_mw320_pm_action(const struct device* dev,
+                                enum pm_device_action action) {
+    struct wifi_mw320_data* drv = dev->data;
+
+    switch (action) {
+        case PM_DEVICE_ACTION_TURN_OFF:
+            if (drv->fw_ready) {
+                drv->reload_on_resume =
+                    (drv->fw_flash_dev != NULL) || (drv->fw_read_cb != NULL);
+                drv->fw_ready = false;
+                drv->sta_connected = false;
+                drv->uap_active = false;
+                drv->state = WIFI_STATE_INACTIVE;
+                if (drv->iface != NULL) {
+                    net_eth_carrier_off(drv->iface);
+                }
+                wifi_sdio_bus_shutdown();
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_TURN_ON:
+            return 0;
+
+        case PM_DEVICE_ACTION_RESUME:
+            if (drv->reload_on_resume && !k_is_pre_kernel() && k_can_yield()) {
+                drv->reload_on_resume = false;
+                if (drv->fw_flash_dev != NULL) {
+                    return wifi_mw320_start_flash(dev, drv->fw_flash_dev,
+                                                  drv->fw_flash_offset,
+                                                  drv->fw_max_size);
+                }
+                if (drv->fw_read_cb != NULL) {
+                    return wifi_mw320_start(dev, drv->fw_read_cb,
+                                            drv->fw_max_size,
+                                            drv->fw_user_data);
+                }
+            }
+            return 0;
+
+        case PM_DEVICE_ACTION_SUSPEND:
+            return 0;
+
+        default:
+            return -ENOTSUP;
+    }
+}
+
 static int wifi_mw320_init(const struct device* dev) {
     struct wifi_mw320_data* drv = dev->data;
 
@@ -998,7 +1066,7 @@ static int wifi_mw320_init(const struct device* dev) {
 
     drv->state = WIFI_STATE_INACTIVE;
     drv->fw_ready = false;
-    return 0;
+    return pm_device_driver_init(dev, wifi_mw320_pm_action);
 }
 
 int wifi_mw320_start(const struct device* dev, wifi_mw320_fw_read_cb_t read_cb,
@@ -1014,6 +1082,12 @@ int wifi_mw320_start(const struct device* dev, wifi_mw320_fw_read_cb_t read_cb,
     struct wifi_mw320_data* drv = dev->data;
 
     k_mutex_lock(&drv->mgmt_op_lock, K_FOREVER);
+
+    if (drv->fw_flash_dev == NULL) {
+        drv->fw_read_cb = read_cb;
+        drv->fw_user_data = user_data;
+        drv->fw_max_size = max_size;
+    }
 
     if (drv->fw_ready) {
         k_mutex_unlock(&drv->mgmt_op_lock);
@@ -1064,25 +1138,21 @@ int wifi_mw320_start(const struct device* dev, wifi_mw320_fw_read_cb_t read_cb,
     return 0;
 }
 
-struct flash_fw_ctx {
-    const struct device* flash_dev;
-    off_t base_offset;
-};
-
-static int flash_fw_read_cb(size_t offset, void* buf, size_t len,
-                            void* user_data) {
-    const struct flash_fw_ctx* ctx = user_data;
-    return flash_read(ctx->flash_dev, ctx->base_offset + (off_t)offset, buf,
-                      len);
-}
-
 int wifi_mw320_start_flash(const struct device* dev,
                            const struct device* flash_dev, off_t flash_offset,
                            size_t max_size) {
-    if (flash_dev == NULL || !device_is_ready(flash_dev) || flash_offset < 0 ||
-        max_size == 0U) {
+    if (dev == NULL) {
+        dev = DEVICE_DT_INST_GET(0);
+    }
+    if (dev == NULL || !device_is_ready(dev) || flash_dev == NULL ||
+        !device_is_ready(flash_dev) || flash_offset < 0 || max_size == 0U) {
         return -EINVAL;
     }
+
+    struct wifi_mw320_data* drv = dev->data;
+    drv->fw_flash_dev = flash_dev;
+    drv->fw_flash_offset = flash_offset;
+    drv->fw_max_size = max_size;
 
     struct flash_fw_ctx ctx = {
         .flash_dev = flash_dev,
@@ -1097,7 +1167,9 @@ static const struct wifi_mw320_config mw320_cfg = {
 
 static struct wifi_mw320_data mw320_data;
 
-NET_DEVICE_DT_INST_DEFINE(0, wifi_mw320_init, NULL, &mw320_data, &mw320_cfg,
-                          CONFIG_WIFI_INIT_PRIORITY, &wifi_mw320_api,
-                          ETHERNET_L2, NET_L2_GET_CTX_TYPE(ETHERNET_L2),
-                          NET_ETH_MTU);
+PM_DEVICE_DT_INST_DEFINE(0, wifi_mw320_pm_action);
+
+NET_DEVICE_DT_INST_DEFINE(0, wifi_mw320_init, PM_DEVICE_DT_INST_GET(0),
+                          &mw320_data, &mw320_cfg, CONFIG_WIFI_INIT_PRIORITY,
+                          &wifi_mw320_api, ETHERNET_L2,
+                          NET_L2_GET_CTX_TYPE(ETHERNET_L2), NET_ETH_MTU);

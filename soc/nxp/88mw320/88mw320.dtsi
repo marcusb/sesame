@@ -51,6 +51,7 @@
 		reg = <0x44003000 0x1000>, <0x46010000 0x1000>;
 		reg-names = "flashc", "qspi";
 		clocks = <&ccu MW320_CLK_QSPI>;
+		power-domains = <&pd_mem>;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
@@ -62,6 +63,7 @@
 
 	entropy_mw320: entropy_mw320 {
 		compatible = "marvell,mw320-entropy";
+		power-domains = <&pd_mcu>;
 		status = "okay";
 	};
 
@@ -87,6 +89,7 @@
 			reg = <0x44000000 0x1000>;
 			interrupts = <8 0>;
 			clocks = <&ccu MW320_CLK_DMA>;
+			power-domains = <&pd_mcu>;
 			#dma-cells = <2>;
 			dma-channels = <32>;
 			status = "okay";
@@ -97,6 +100,7 @@
 			reg = <0x44002000 0x1000>;
 			interrupts = <28 5>;
 			clocks = <&ccu MW320_CLK_SDIO>;
+			power-domains = <&pd_mcu>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "okay";
@@ -104,6 +108,7 @@
 			wifi0: wifi@1 {
 				compatible = "marvell,sd8801-wifi";
 				reg = <1>;
+				power-domains = <&pd_wlan>;
 				status = "disabled";
 			};
 		};
@@ -111,6 +116,7 @@
 		crc0: crc@44005000 {
 			compatible = "nxp,mw320-crc";
 			reg = <0x44005000 0x1000>;
+			power-domains = <&pd_mcu>;
 			status = "okay";
 		};
 
@@ -118,6 +124,7 @@
 			compatible = "nxp,mw320-aes";
 			reg = <0x44004000 0x1000>;
 			interrupts = <4 0>;
+			power-domains = <&pd_mcu>;
 			status = "okay";
 		};
 
@@ -127,6 +134,7 @@
 			interrupts = <18 0>;
 			clocks = <&ccu MW320_CLK_UART0>;
 			resets = <&reset MW320_RST_UART0>;
+			power-domains = <&pd_vddio0>;
 			status = "disabled";
 		};
 
@@ -135,6 +143,7 @@
 			reg = <0x460c0000 0x1000>;
 			interrupts = <19 0>;
 			clocks = <&ccu MW320_CLK_UART1>;
+			power-domains = <&pd_vddio3>;
 			status = "disabled";
 		};
 
@@ -143,6 +152,7 @@
 			reg = <0x46060000 0x1000>;
 			interrupts = <9 0>;
 			clocks = <&ccu MW320_CLK_GPIO>;
+			power-domains = <&pd_mcu>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "okay";
@@ -153,6 +163,7 @@
 				gpio-controller;
 				#gpio-cells = <2>;
 				ngpios = <32>;
+				power-domains = <&pd_mcu>;
 				status = "disabled";
 			};
 
@@ -162,6 +173,7 @@
 				gpio-controller;
 				#gpio-cells = <2>;
 				ngpios = <18>;
+				power-domains = <&pd_mcu>;
 				status = "disabled";
 			};
 		};
@@ -170,6 +182,8 @@
 			compatible = "nxp,mw320-pinctrl";
 			reg = <0x48010000 0x1000>;
 			clocks = <&ccu MW320_CLK_GPIO>;
+			power-domains = <&pd_mcu>;
+			status = "okay";
 		};
 
 		wdt0: watchdog@48040000 {
@@ -179,6 +193,7 @@
 			clocks = <&ccu MW320_CLK_WDT>, <&ccu MW320_CLK_APB1>;
 			clock-names = "wdt", "apb";
 			resets = <&reset MW320_RST_WDT>;
+			power-domains = <&pd_mcu>;
 			status = "disabled";
 		};
 
@@ -187,6 +202,8 @@
 			reg = <0x48090000 0x1000>;
 			interrupts = <2 0>;
 			clocks = <&ccu MW320_CLK_RTC>;
+			power-domains = <&pd_aon>;
+			wakeup-source;
 			status = "disabled";
 		};
 
@@ -199,6 +216,7 @@
 				compatible = "nxp,mw320-clock";
 				clock-frequency = <38400000>;
 				#clock-cells = <1>;
+				power-domains = <&pd_aon>;
 				status = "okay";
 			};
 
@@ -273,6 +291,7 @@
 		bbram: bbram@480c0000 {
 			compatible = "nxp,mw320-bbram";
 			reg = <0x480c0000 0x1000>;
+			power-domains = <&pd_aon>;
 			status = "disabled";
 		};
 	};
