@@ -1,0 +1,9 @@
+description: NXP 88MW320 PMU Multi-Function Device
+
+compatible: "nxp,mw320-pmu"
+
+include: [base.yaml]
+
+properties:
+  reg:
+    required: true

@@ -1,0 +1,27 @@
+config POWER_DOMAIN_MW320
+	bool "NXP 88MW320 PMU power domains"
+	default y
+	depends on SOC_88MW320 && DT_HAS_NXP_MW320_POWER_DOMAIN_ENABLED
+	select POWER_DOMAIN
+	select DEVICE_DEPS
+	help
+	  Enable the NXP 88MW320 PMU core and power domain driver.
+
+if POWER_DOMAIN_MW320
+
+config POWER_DOMAIN_MW320_INIT_PRIORITY
+	int "Root power domain init priority"
+	default 0
+	help
+	  PRE_KERNEL_1 init priority for root power domains (aon, mem, mcu,
+	  wlan). Must run before sub-domains, clock control, and peripherals.
+
+config POWER_DOMAIN_MW320_SUB_INIT_PRIORITY
+	int "Dependent pad power domain init priority"
+	default 1
+	help
+	  PRE_KERNEL_1 init priority for pad power domains (vddio0..3) parented
+	  under pd_mcu. Must be greater than POWER_DOMAIN_MW320_INIT_PRIORITY
+	  and less than CLOCK_CONTROL_INIT_PRIORITY.
+
+endif # POWER_DOMAIN_MW320

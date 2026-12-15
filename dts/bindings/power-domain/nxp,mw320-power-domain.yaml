@@ -1,0 +1,29 @@
+description: NXP 88MW320 PMU power domain
+
+compatible: "nxp,mw320-power-domain"
+
+include: power-domain.yaml
+
+properties:
+  domain:
+    type: string
+    required: true
+    enum:
+      - "aon"
+      - "mem"
+      - "mcu"
+      - "vddio0"
+      - "vddio1"
+      - "vddio2"
+      - "vddio3"
+      - "wlan"
+    description: Hardware power domain managed by the 88MW320 PMU.
+
+  vddio-mv:
+    type: int
+    default: 3300
+    enum:
+      - 1800
+      - 2500
+      - 3300
+    description: Pad supply voltage in millivolts for aon and vddio0..vddio3 domains.

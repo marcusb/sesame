@@ -5,9 +5,6 @@ compatible: "nxp,mw320-clock"
 include: [clock-controller.yaml, base.yaml]
 
 properties:
-  reg:
-    required: true
-
   clock-frequency:
     type: int
     default: 38400000

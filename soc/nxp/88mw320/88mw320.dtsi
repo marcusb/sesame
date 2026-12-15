@@ -190,12 +190,77 @@
 			status = "disabled";
 		};
 
-		ccu: clock-controller@480a0000 {
-			compatible = "nxp,mw320-clock";
+		pmu: pmu@480a0000 {
+			compatible = "nxp,mw320-pmu";
 			reg = <0x480a0000 0x1000>;
-			clock-frequency = <38400000>;
-			#clock-cells = <1>;
 			status = "okay";
+
+			ccu: clock-controller {
+				compatible = "nxp,mw320-clock";
+				clock-frequency = <38400000>;
+				#clock-cells = <1>;
+				status = "okay";
+			};
+
+			pd_aon: pd-aon {
+				compatible = "nxp,mw320-power-domain";
+				domain = "aon";
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_mem: pd-mem {
+				compatible = "nxp,mw320-power-domain";
+				domain = "mem";
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_mcu: pd-mcu {
+				compatible = "nxp,mw320-power-domain";
+				domain = "mcu";
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_vddio0: pd-vddio0 {
+				compatible = "nxp,mw320-power-domain";
+				domain = "vddio0";
+				power-domains = <&pd_mcu>;
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_vddio1: pd-vddio1 {
+				compatible = "nxp,mw320-power-domain";
+				domain = "vddio1";
+				power-domains = <&pd_mcu>;
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_vddio2: pd-vddio2 {
+				compatible = "nxp,mw320-power-domain";
+				domain = "vddio2";
+				power-domains = <&pd_mcu>;
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_vddio3: pd-vddio3 {
+				compatible = "nxp,mw320-power-domain";
+				domain = "vddio3";
+				power-domains = <&pd_mcu>;
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
+
+			pd_wlan: pd-wlan {
+				compatible = "nxp,mw320-power-domain";
+				domain = "wlan";
+				#power-domain-cells = <0>;
+				status = "okay";
+			};
 		};
 
 		reset: reset-controller@480b003c {

@@ -1,5 +1,5 @@
 if(CONFIG_SOC_88MW320)
-    zephyr_include_directories(../include)
+    zephyr_include_directories(../include power_domain)
 
     add_subdirectory(clock_control)
     add_subdirectory(gpio)
@@ -17,8 +17,9 @@ if(CONFIG_SOC_88MW320)
     add_subdirectory(crypto)
     add_subdirectory(reset)
     add_subdirectory(hwinfo)
+    add_subdirectory(power_domain)
 
-    foreach(_subsys clock_control serial entropy retained_mem counter bbram dma sdhc crc crypto wifi reset hwinfo)
+    foreach(_subsys clock_control serial entropy retained_mem counter bbram dma sdhc crc crypto wifi reset hwinfo power_domain)
         if(TARGET drivers__${_subsys})
             set_property(TARGET drivers__${_subsys} PROPERTY ALLOW_EMPTY TRUE)
         endif()
