@@ -1,7 +1,7 @@
 if(CONFIG_FLASH_MW320)
     zephyr_library()
     zephyr_library_sources(flash_mw320.c)
-    if(CONFIG_CODE_DATA_RELOCATION)
+    if(CONFIG_CODE_DATA_RELOCATION AND CONFIG_XIP)
         zephyr_code_relocate(FILES flash_mw320.c LOCATION RAM)
     endif()
 endif()

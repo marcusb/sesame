@@ -5,6 +5,7 @@
 #include <zephyr/drivers/sdhc.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/pm/policy.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
@@ -46,6 +47,11 @@ static uint8_t curr_rd_port = 1U;
 static uint8_t cmd_seq_num;
 static bool rx_thread_started;
 static volatile bool sdio_bus_active;
+#if defined(CONFIG_PM)
+static bool sdio_pm_locked;
+#endif
+
+static void sdio_pm_lock_acquire(void);
 
 /* Pending synchronous HostCmd waiter state (protected by cmd_wait_lock) */
 static struct {
@@ -709,11 +715,33 @@ int wifi_sdio_bus_init(const struct device* sdhc_dev,
             (unsigned int)(ios.clock / 1000000U),
             (ios.bus_width == SDHC_BUS_WIDTH4BIT) ? 4U : 1U,
             SD8801_SDIO_BLOCK_SIZE);
+    sdio_pm_lock_acquire();
     return 0;
+}
+
+static void sdio_pm_lock_acquire(void) {
+#if defined(CONFIG_PM)
+    if (!sdio_pm_locked) {
+        sdio_pm_locked = true;
+        pm_policy_state_lock_get(PM_STATE_STANDBY, PM_ALL_SUBSTATES);
+        pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
+    }
+#endif
+}
+
+static void sdio_pm_lock_release(void) {
+#if defined(CONFIG_PM)
+    if (sdio_pm_locked) {
+        sdio_pm_locked = false;
+        pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
+        pm_policy_state_lock_put(PM_STATE_STANDBY, PM_ALL_SUBSTATES);
+    }
+#endif
 }
 
 static void sdio_ensure_rx_thread_running(void) {
     sdio_bus_active = true;
+    sdio_pm_lock_acquire();
     if (!rx_thread_started) {
         rx_thread_started = true;
         k_thread_create(
@@ -728,6 +756,7 @@ static void sdio_ensure_rx_thread_running(void) {
 
 void wifi_sdio_bus_shutdown(void) {
     sdio_bus_active = false;
+    sdio_pm_lock_release();
     if (g_sdhc_dev != NULL) {
         (void)sdhc_disable_interrupt(g_sdhc_dev, SDHC_INT_SDIO);
     }

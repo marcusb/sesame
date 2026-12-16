@@ -24,6 +24,23 @@ config SERIAL_HAS_DRIVER
 config SDHC_INIT_PRIORITY
 	default 70 if SDHC_MW320
 
+choice SYSTEM_TIMER_LPM_COMPANION
+	default SYSTEM_TIMER_LPM_COMPANION_HOOKS if PM && DT_HAS_NXP_MW320_RTC_ENABLED
+endchoice
+
+if PM
+
+configdefault PM_DEVICE_SYSTEM_MANAGED
+	default y if PM_DEVICE
+
+configdefault SYSTEM_TIMER_RESET_BY_LPM
+	default y
+
+configdefault IDLE_STACK_SIZE
+	default 1024
+
+endif # PM
+
 config TF_PSA_CRYPTO_DRIVER_CONFIG_FILE
 	default "psa_crypto_mw320_config.h" if CRYPTO_MW320_PSA
 

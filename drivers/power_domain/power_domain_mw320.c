@@ -178,6 +178,15 @@ static void mw320_pd_notify_children(const struct device* dev,
 }
 #endif
 
+static bool mw320_system_pm_active(void) {
+#ifdef CONFIG_PM
+    const struct pm_state_info* next = pm_state_next_get(_current_cpu->id);
+    return (next != NULL) && (next->state != PM_STATE_ACTIVE);
+#else
+    return false;
+#endif
+}
+
 static bool mw320_mcu_loses_power_on_suspend(void) {
 #ifdef CONFIG_PM
     const struct pm_state_info* next = pm_state_next_get(_current_cpu->id);
@@ -187,6 +196,20 @@ static bool mw320_mcu_loses_power_on_suspend(void) {
 #endif
 }
 
+static bool mw320_wlan_loses_power_on_suspend(void) {
+#ifdef CONFIG_PM
+    const struct pm_state_info* next = pm_state_next_get(_current_cpu->id);
+    if (next != NULL && next->state != PM_STATE_ACTIVE) {
+        /*
+         * MCI PM2/PM3 leave the WLAN domain in its current WPM1/WPM2 state so
+         * WLAN can wake the MCU via WIFIWKUP; only PM4 forces WPM2.
+         */
+        return next->state == PM_STATE_SOFT_OFF;
+    }
+#endif
+    return true;
+}
+
 static int mw320_pd_pm_action(const struct device* dev,
                               enum pm_device_action action) {
     const struct mw320_pd_config* cfg = dev->config;
@@ -194,14 +217,22 @@ static int mw320_pd_pm_action(const struct device* dev,
     switch (action) {
         case PM_DEVICE_ACTION_RESUME:
             if (cfg->domain == MW320_PD_WLAN) {
-                (void)mw320_pd_wlan_enable();
-                mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON, true);
+                if (mw320_wlan_loses_power_on_suspend()) {
+                    (void)mw320_pd_wlan_enable();
+                    mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON,
+                                             true);
+                }
             } else if (cfg->domain == MW320_PD_MCU) {
                 if (mw320_mcu_loses_power_on_suspend()) {
                     mw320_clock_restore_context();
                     mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_ON,
                                              true);
                 }
+            } else if (cfg->domain == MW320_PD_VDDIO2 &&
+                       mw320_system_pm_active()) {
+                /* VDDIO2 (QSPI flash pads) is sequenced inside RAM-resident
+                 * pm_state_set() around QSPI 0xB9/0xAB.
+                 */
             } else {
                 (void)mw320_pd_pad_enable(cfg);
             }
@@ -209,14 +240,20 @@ static int mw320_pd_pm_action(const struct device* dev,
 
         case PM_DEVICE_ACTION_SUSPEND:
             if (cfg->domain == MW320_PD_WLAN) {
-                mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_OFF, true);
-                mw320_pd_wlan_disable();
+                if (mw320_wlan_loses_power_on_suspend()) {
+                    mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_OFF,
+                                             true);
+                    mw320_pd_wlan_disable();
+                }
             } else if (cfg->domain == MW320_PD_MCU) {
                 if (mw320_mcu_loses_power_on_suspend()) {
                     mw320_pd_notify_children(dev, PM_DEVICE_ACTION_TURN_OFF,
                                              true);
                     mw320_clock_save_context();
                 }
+            } else if (cfg->domain == MW320_PD_VDDIO2 &&
+                       mw320_system_pm_active()) {
+                /* Sequenced inside pm_state_set() after QSPI 0xB9 DPD. */
             } else {
                 mw320_pd_pad_disable(cfg);
             }

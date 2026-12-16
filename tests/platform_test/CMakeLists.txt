@@ -20,6 +20,7 @@ target_sources(app PRIVATE
     src/test_flash.c
     src/test_gpio.c
     src/test_pinctrl.c
+    src/test_pm.c
     src/test_power_domain.c
     src/test_reset.c
     src/test_retained_mem.c
@@ -33,4 +34,14 @@ target_sources(app PRIVATE
 
 target_include_directories(app PRIVATE
     ../../drivers/wifi/mw320
+)
+
+zephyr_code_relocate(
+    FILES
+        src/test_crypto.c
+        src/test_dma.c
+        src/test_flash.c
+        src/test_pinctrl.c
+    LOCATION SRAM1
+    NOKEEP
 )

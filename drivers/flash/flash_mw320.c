@@ -11,6 +11,7 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/pm/device.h>
+#include <zephyr/pm/pm.h>
 #include <zephyr/sys/util.h>
 
 #include "mw320_soc_regs.h"
@@ -684,6 +685,7 @@ int mw320_flash_power_down(bool down) {
         return 0;
     }
 
+    (void)flashc_enter_qspi_mode(flashc_base);
     qspi_set_pins(qspi_base, QSPI_CONF_DATA_PIN_SINGLE, false);
     qspi_simple_cmd(qspi_base, FLASH_OP_RDP);
     for (volatile uint32_t i = 0U; i < FLASH_TRES1_DELAY_NOPS; i++) {
@@ -766,6 +768,13 @@ static int flash_mw320_hw_probe(const struct device* dev) {
         sys_write32(0U, cfg->qspi_base + QSPI_IMR_OFF);
 
         qspi_reset_quad_cont_read(cfg->qspi_base);
+        /* Wake NOR flash in case a reset occurred during 0xB9 Deep Power-Down
+         */
+        qspi_set_pins(cfg->qspi_base, QSPI_CONF_DATA_PIN_SINGLE, false);
+        qspi_simple_cmd(cfg->qspi_base, FLASH_OP_RDP);
+        for (volatile uint32_t i = 0U; i < FLASH_TRES1_DELAY_NOPS; i++) {
+            __NOP();
+        }
         drv->jedec_id = qspi_read_jedec_id(cfg->qspi_base);
 
         uint8_t cap = (uint8_t)(drv->jedec_id & 0xFFU);
@@ -812,7 +821,13 @@ static int flash_mw320_pm_action(const struct device* dev,
         }
 
         case PM_DEVICE_ACTION_SUSPEND: {
-            if (!IS_ENABLED(CONFIG_XIP)) {
+            bool sys_pm = false;
+#ifdef CONFIG_PM
+            const struct pm_state_info* next =
+                pm_state_next_get(_current_cpu->id);
+            sys_pm = (next != NULL) && (next->state != PM_STATE_ACTIVE);
+#endif
+            if (!IS_ENABLED(CONFIG_XIP) && !sys_pm) {
                 unsigned int key = irq_lock();
                 int rc = mw320_flash_power_down(true);
                 irq_unlock(key);

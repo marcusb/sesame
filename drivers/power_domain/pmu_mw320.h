@@ -56,4 +56,15 @@ void pmu_mw320_set_sys_clk_source_locked(uint32_t src);
 /* Power-cycle the WLAN domain before system reboot. */
 void pmu_mw320_reboot_wlan_reset(void);
 
+/* Assembly PM3 CPU context save/restore entry (pm3_mw320.S). */
+int mw320_pm3_sleep_cpu(void);
+
+/* System PM capabilities and residency transition counters. */
+bool pmu_mw320_pm3_is_supported(void);
+uint32_t pmu_mw320_pm1_get_count(void);
+uint32_t pmu_mw320_pm2_get_count(void);
+uint32_t pmu_mw320_pm3_get_reset_count(void);
+uint32_t pmu_mw320_pm3_get_fallthrough_count(void);
+uint32_t pmu_mw320_get_last_wakeup_status(void);
+
 #endif /* DRIVERS_POWER_DOMAIN_PMU_MW320_H_ */

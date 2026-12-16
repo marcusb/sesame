@@ -43,6 +43,39 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-m4f";
 			reg = <0>;
+			cpu-power-states = <&pm1_idle &pm2_standby &pm3_sleep>;
+		};
+
+		power-states {
+			pm1_idle: pm1-idle {
+				compatible = "zephyr,power-state";
+				power-state-name = "runtime-idle";
+				min-residency-us = <2000>;
+				exit-latency-us = <100>;
+				zephyr,pm-device-disabled;
+			};
+
+			pm2_standby: pm2-standby {
+				compatible = "zephyr,power-state";
+				power-state-name = "standby";
+				min-residency-us = <50000>;
+				exit-latency-us = <15000>;
+			};
+
+			pm3_sleep: pm3-sleep {
+				compatible = "zephyr,power-state";
+				power-state-name = "suspend-to-ram";
+				min-residency-us = <250000>;
+				exit-latency-us = <35000>;
+			};
+
+			pm4_shutoff: pm4-shutoff {
+				compatible = "zephyr,power-state";
+				power-state-name = "soft-off";
+				min-residency-us = <1000000>;
+				exit-latency-us = <100000>;
+				status = "disabled";
+			};
 		};
 	};
 

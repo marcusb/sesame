@@ -1,4 +1,7 @@
 if(CONFIG_POWER_DOMAIN_MW320)
     zephyr_library()
-    zephyr_library_sources(pmu_mw320.c power_domain_mw320.c)
+    zephyr_library_sources(pmu_mw320.c power_domain_mw320.c pm3_mw320.S)
+    if(CONFIG_CODE_DATA_RELOCATION AND CONFIG_XIP)
+        zephyr_code_relocate(FILES pmu_mw320.c pm3_mw320.S LOCATION RAM)
+    endif()
 endif()

@@ -1,17 +1,13 @@
-/*
- * Copyright 2026 Marcus Better
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #define DT_DRV_COMPAT nxp_mw320_rtc
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/arch/cpu.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/counter.h>
+#include <zephyr/drivers/timer/system_timer_lpm.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -59,12 +55,18 @@ struct counter_mw320_config {
     const struct device* clock_dev;
     clock_control_subsys_t clock_subsys;
     uint8_t clk_div;
+    uint8_t irqn;
     void (*irq_config_func)(const struct device* dev);
 };
 
 struct counter_mw320_data {
     counter_alarm_callback_t alarm_callback;
     void* alarm_user_data;
+    uint32_t user_alarm_tick;
+    bool user_alarm_active;
+    uint32_t lpm_enter_tick;
+    uint32_t lpm_alarm_tick;
+    bool lpm_alarm_active;
     counter_top_callback_t top_callback;
     void* top_user_data;
     uint32_t overflow_count;
@@ -107,6 +109,40 @@ static void rtc_reset_hw(uintptr_t base) {
     } while ((sys_read32(base + RTC_CNT_EN_REG_OFF) & RTC_CNT_RST_DONE) == 0U);
 }
 
+static void rtc_update_hw_alarm_locked(const struct counter_mw320_config* cfg,
+                                       struct counter_mw320_data* data) {
+    if (!data->user_alarm_active && !data->lpm_alarm_active) {
+        rtc_disable_irqs(cfg->base, RTC_INT_ALARM);
+        pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, false);
+        return;
+    }
+
+    uint32_t target;
+    if (data->user_alarm_active && data->lpm_alarm_active) {
+        target = ((int32_t)(data->user_alarm_tick - data->lpm_alarm_tick) <= 0)
+                     ? data->user_alarm_tick
+                     : data->lpm_alarm_tick;
+    } else if (data->user_alarm_active) {
+        target = data->user_alarm_tick;
+    } else {
+        target = data->lpm_alarm_tick;
+    }
+
+    sys_write32(target, cfg->base + RTC_CNT_ALARM_VAL_REG_OFF);
+    sys_write32(RTC_INT_ALARM, cfg->base + RTC_INT_RAW_REG_OFF);
+    rtc_enable_irqs(cfg->base, RTC_INT_ALARM);
+
+    if (data->lpm_alarm_active) {
+        pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
+        pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, true);
+    }
+
+    uint32_t now = sys_read32(cfg->base + RTC_CNT_VAL_REG_OFF);
+    if ((int32_t)(target - now) <= 0) {
+        NVIC_SetPendingIRQ(cfg->irqn);
+    }
+}
+
 static int counter_mw320_start(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
 
@@ -117,8 +153,15 @@ static int counter_mw320_start(const struct device* dev) {
 
 static int counter_mw320_stop(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
+    struct counter_mw320_data* data = dev->data;
 
+    unsigned int key = irq_lock();
+    data->user_alarm_active = false;
+    data->alarm_callback = NULL;
+    data->lpm_alarm_active = false;
     rtc_disable_irqs(config->base, RTC_INT_ALL);
+    irq_unlock(key);
+
     rtc_stop_hw(config->base);
     return 0;
 }
@@ -136,34 +179,42 @@ static int counter_mw320_set_channel_alarm(
     const struct counter_mw320_config* config = dev->config;
     struct counter_mw320_data* data = dev->data;
 
-    if (chan_id != 0U) {
+    if (chan_id != 0U || alarm_cfg == NULL) {
         return -EINVAL;
     }
 
-    if (data->alarm_callback != NULL) {
+    unsigned int key = irq_lock();
+
+    if (data->user_alarm_active) {
+        irq_unlock(key);
         return -EBUSY;
     }
 
     uint32_t current = sys_read32(config->base + RTC_CNT_VAL_REG_OFF);
-    uint32_t alarm_ticks = alarm_cfg->ticks;
+    uint32_t alarm_ticks;
 
     if ((alarm_cfg->flags & COUNTER_ALARM_CFG_ABSOLUTE) == 0U) {
-        alarm_ticks += current;
-    }
-
-    if (alarm_ticks <= current) {
-        if ((alarm_cfg->flags & COUNTER_ALARM_CFG_EXPIRE_WHEN_LATE) != 0U) {
-            alarm_ticks = current + 1U;
-        } else {
-            return -ETIME;
+        uint32_t delta = (alarm_cfg->ticks == 0U) ? 1U : alarm_cfg->ticks;
+        alarm_ticks = current + delta;
+    } else {
+        alarm_ticks = alarm_cfg->ticks;
+        if ((int32_t)(alarm_ticks - current) <= 0) {
+            if ((alarm_cfg->flags & COUNTER_ALARM_CFG_EXPIRE_WHEN_LATE) != 0U) {
+                alarm_ticks = current + 1U;
+            } else {
+                irq_unlock(key);
+                return -ETIME;
+            }
         }
     }
 
     data->alarm_callback = alarm_cfg->callback;
     data->alarm_user_data = alarm_cfg->user_data;
+    data->user_alarm_tick = alarm_ticks;
+    data->user_alarm_active = true;
 
-    sys_write32(alarm_ticks, config->base + RTC_CNT_ALARM_VAL_REG_OFF);
-    rtc_enable_irqs(config->base, RTC_INT_ALARM);
+    rtc_update_hw_alarm_locked(config, data);
+    irq_unlock(key);
 
     return 0;
 }
@@ -177,8 +228,11 @@ static int counter_mw320_cancel_alarm(const struct device* dev,
         return -EINVAL;
     }
 
-    rtc_disable_irqs(config->base, RTC_INT_ALARM);
+    unsigned int key = irq_lock();
+    data->user_alarm_active = false;
     data->alarm_callback = NULL;
+    rtc_update_hw_alarm_locked(config, data);
+    irq_unlock(key);
 
     return 0;
 }
@@ -235,19 +289,34 @@ static void counter_mw320_isr(const struct device* dev) {
     const struct counter_mw320_config* config = dev->config;
     struct counter_mw320_data* data = dev->data;
     uint32_t status = sys_read32(config->base + RTC_INT_RAW_REG_OFF);
+    uint32_t now = sys_read32(config->base + RTC_CNT_VAL_REG_OFF);
 
-    if ((status & RTC_INT_ALARM) != 0U) {
+    bool user_expired = data->user_alarm_active &&
+                        ((int32_t)(now - data->user_alarm_tick) >= 0);
+    bool lpm_expired =
+        data->lpm_alarm_active && ((int32_t)(now - data->lpm_alarm_tick) >= 0);
+
+    if ((status & RTC_INT_ALARM) != 0U || user_expired || lpm_expired) {
         pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
-        rtc_disable_irqs(config->base, RTC_INT_ALARM);
         sys_write32(RTC_INT_ALARM, config->base + RTC_INT_RAW_REG_OFF);
 
-        if (data->alarm_callback != NULL) {
-            counter_alarm_callback_t cb = data->alarm_callback;
-            void* user_data = data->alarm_user_data;
+        if (lpm_expired) {
+            data->lpm_alarm_active = false;
+        }
 
+        counter_alarm_callback_t cb = NULL;
+        void* user_data = NULL;
+        if (user_expired) {
+            cb = data->alarm_callback;
+            user_data = data->alarm_user_data;
             data->alarm_callback = NULL;
-            cb(dev, 0, sys_read32(config->base + RTC_CNT_VAL_REG_OFF),
-               user_data);
+            data->user_alarm_active = false;
+        }
+
+        rtc_update_hw_alarm_locked(config, data);
+
+        if (cb != NULL) {
+            cb(dev, 0, now, user_data);
         }
     }
 
@@ -296,7 +365,7 @@ static int counter_mw320_pm_action(const struct device* dev,
         }
 
         case PM_DEVICE_ACTION_SUSPEND:
-            if (data->alarm_callback != NULL ||
+            if (data->user_alarm_active || data->lpm_alarm_active ||
                 pm_device_wakeup_is_enabled(dev)) {
                 pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
                 pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, true);
@@ -307,7 +376,9 @@ static int counter_mw320_pm_action(const struct device* dev,
             if ((pmu_mw320_wakeup_get_status() & PMU_MW320_WAKEUP_RTC) != 0U) {
                 pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_RTC);
             }
-            pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, false);
+            if (!data->lpm_alarm_active) {
+                pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_RTC, false);
+            }
             return 0;
 
         case PM_DEVICE_ACTION_TURN_OFF:
@@ -354,6 +425,7 @@ static DEVICE_API(counter, counter_mw320_driver_api) = {
         .clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(n)),                    \
         .clock_subsys = (clock_control_subsys_t)DT_INST_CLOCKS_CELL(n, id),    \
         .clk_div = (uint8_t)DT_INST_PROP_OR(n, clock_divider_exp, 5),          \
+        .irqn = (uint8_t)DT_INST_IRQN(n),                                      \
         .irq_config_func = counter_mw320_irq_config_##n,                       \
     };                                                                         \
                                                                                \
@@ -373,3 +445,45 @@ static DEVICE_API(counter, counter_mw320_driver_api) = {
     }
 
 DT_INST_FOREACH_STATUS_OKAY(COUNTER_MW320_INIT)
+
+#if defined(CONFIG_SYSTEM_TIMER_LPM_COMPANION_HOOKS) && \
+    DT_HAS_COMPAT_STATUS_OKAY(nxp_mw320_rtc)
+void z_sys_clock_lpm_enter(uint64_t max_lpm_time_us) {
+    const struct device* dev = DEVICE_DT_INST_GET(0);
+    const struct counter_mw320_config* cfg = dev->config;
+    struct counter_mw320_data* data = dev->data;
+
+    unsigned int key = irq_lock();
+    uint32_t now = sys_read32(cfg->base + RTC_CNT_VAL_REG_OFF);
+    uint64_t freq = (uint64_t)cfg->info.freq;
+    uint64_t ticks64 = ((max_lpm_time_us * freq) + 999999ULL) / 1000000ULL;
+    uint32_t delta = (uint32_t)CLAMP(ticks64, 2ULL, 0x7FFFFFFFULL);
+
+    data->lpm_enter_tick = now;
+    data->lpm_alarm_tick = now + delta;
+    data->lpm_alarm_active = true;
+    rtc_update_hw_alarm_locked(cfg, data);
+    irq_unlock(key);
+}
+
+uint64_t z_sys_clock_lpm_exit(void) {
+    const struct device* dev = DEVICE_DT_INST_GET(0);
+    const struct counter_mw320_config* cfg = dev->config;
+    struct counter_mw320_data* data = dev->data;
+
+    unsigned int key = irq_lock();
+    uint32_t now = sys_read32(cfg->base + RTC_CNT_VAL_REG_OFF);
+    uint32_t elapsed_ticks = now - data->lpm_enter_tick;
+
+    data->lpm_alarm_active = false;
+    rtc_update_hw_alarm_locked(cfg, data);
+
+    if (data->user_alarm_active &&
+        ((int32_t)(now - data->user_alarm_tick) >= 0)) {
+        NVIC_SetPendingIRQ(cfg->irqn);
+    }
+    irq_unlock(key);
+
+    return ((uint64_t)elapsed_ticks * 1000000ULL) / (uint64_t)cfg->info.freq;
+}
+#endif

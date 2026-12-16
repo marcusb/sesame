@@ -57,7 +57,7 @@
 #define UART_LSR_TDRQ BIT(5)
 #define UART_LSR_TEMT BIT(6)
 
-#define UART_TX_DRAIN_MAX_POLLS 200000U
+#define UART_TX_DRAIN_MAX_POLLS 2000000U
 
 struct uart_mw320_config {
     uintptr_t base;

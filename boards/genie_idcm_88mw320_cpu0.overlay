@@ -14,3 +14,16 @@
 		zephyr,code-partition = &linker_partition;
 	};
 };
+
+/*
+ * Sesame keeps UART1 clocked in PM1 (runtime-idle) so unsolicited PIC16 door
+ * status packets on GPIO 44/45 are never dropped, and its ~358 KB RAM footprint
+ * exceeds PM3's 192 KB retention SRAM window.
+ */
+&pm2_standby {
+	status = "disabled";
+};
+
+&pm3_sleep {
+	status = "disabled";
+};

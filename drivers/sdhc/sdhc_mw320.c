@@ -11,6 +11,7 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/pm/device.h>
+#include <zephyr/pm/policy.h>
 #include <zephyr/sys/util.h>
 
 /* SDIOC register offsets */
@@ -184,10 +185,19 @@ static int sdhc_mw320_request(const struct device* dev,
 
     k_mutex_lock(&drv->lock, K_FOREVER);
 
+#if defined(CONFIG_PM)
+    pm_policy_state_lock_get(PM_STATE_STANDBY, PM_ALL_SUBSTATES);
+    pm_policy_state_lock_get(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
+#endif
+
     uint32_t inhibit = SDIOC_STATE_CCMDINHBT |
                        ((xfer_data != NULL) ? SDIOC_STATE_DCMDINHBT : 0U);
     if ((sys_read32(cfg->base + SDIOC_STATE_OFF) & inhibit) != 0U) {
         sdhc_mw320_error_recovery(cfg->base);
+#if defined(CONFIG_PM)
+        pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
+        pm_policy_state_lock_put(PM_STATE_STANDBY, PM_ALL_SUBSTATES);
+#endif
         k_mutex_unlock(&drv->lock);
         return -EBUSY;
     }
@@ -280,6 +290,11 @@ out:
                     ~(SDIOC_INT_CMD_ALL | SDIOC_INT_DATA_ALL),
                 cfg->base + SDIOC_I_SIG_EN_OFF);
     irq_unlock(key);
+
+#if defined(CONFIG_PM)
+    pm_policy_state_lock_put(PM_STATE_SUSPEND_TO_RAM, PM_ALL_SUBSTATES);
+    pm_policy_state_lock_put(PM_STATE_STANDBY, PM_ALL_SUBSTATES);
+#endif
 
     k_mutex_unlock(&drv->lock);
     return rc;

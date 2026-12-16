@@ -1,0 +1,4 @@
+&sram1 {
+	/* Reserve 0x20000000..0x200027ff (10 KB) for Boot ROM PM3 resume scratch */
+	reg = <0x20002800 0x1d400>;
+};
