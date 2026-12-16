@@ -65,4 +65,34 @@ ZTEST(mw320_wifi, test_sdio_fw_boot_mac_and_scan) {
     zassert_ok(wifi_cmd_scan_channels(chans, sizeof(chans), NULL, 0U,
                                       count_bss_cb, &ap_count),
                "wifi_cmd_scan_channels failed");
+
+    /* Exercise WPM1 Auto Deep Sleep -> SLEEP_CONFIRM -> HOST_POWER_DOWN ->
+     * MCI_WL_WAKEUP + HOST_POWER_UP round-trip
+     */
+    uint32_t sleep_before = 0U;
+    wifi_sdio_get_ps_stats(&sleep_before, NULL, NULL);
+
+    zassert_ok(wifi_cmd_ps_set_auto_ds(true, 100U),
+               "Failed to enable SD8801 Auto Deep Sleep");
+
+    bool entered_sleep = false;
+    for (int i = 0; i < 20; i++) {
+        uint32_t sleep_now = 0U;
+        bool sleeping = false;
+        wifi_sdio_get_ps_stats(&sleep_now, NULL, &sleeping);
+        if (sleeping || sleep_now > sleep_before) {
+            entered_sleep = true;
+            break;
+        }
+        k_msleep(50);
+    }
+    zassert_true(entered_sleep, "SD8801 did not enter WPM1 Auto Deep Sleep");
+
+    /* Outbound HostCmd must wake SD8801 cleanly via MCI_WL_WAKEUP */
+    zassert_ok(wifi_cmd_ps_set_auto_ds(false, 0U),
+               "Failed to wake SD8801 and disable Auto Deep Sleep");
+
+    bool sleeping_after = true;
+    wifi_sdio_get_ps_stats(NULL, NULL, &sleeping_after);
+    zassert_false(sleeping_after, "SD8801 should be awake after HostCmd");
 }

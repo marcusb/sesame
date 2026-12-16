@@ -44,3 +44,15 @@
 		};
 	};
 };
+
+/*
+ * Match genie_idcm_88mw320_cpu0.overlay: disable PM2/PM3 so unsolicited PIC16
+ * UART1 door events (and OpenOCD semihosting in sesame_test) are never dropped.
+ */
+&pm2_standby {
+	status = "disabled";
+};
+
+&pm3_sleep {
+	status = "disabled";
+};

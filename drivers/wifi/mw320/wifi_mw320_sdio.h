@@ -125,4 +125,9 @@ int wifi_sdio_exec_cmd(uint8_t bss_type, uint16_t cmd_id,
 int wifi_sdio_send_data(uint8_t bss_type, const uint8_t* eth_frame,
                         size_t frame_len);
 
+int wifi_sdio_wakeup_card(void);
+
+void wifi_sdio_get_ps_stats(uint32_t* sleep_cnt, uint32_t* awake_cnt,
+                            bool* sleeping);
+
 #endif /* DRIVERS_WIFI_MW320_WIFI_MW320_SDIO_H_ */

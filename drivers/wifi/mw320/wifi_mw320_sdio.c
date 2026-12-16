@@ -3,13 +3,19 @@
 #include <errno.h>
 #include <string.h>
 #include <zephyr/drivers/sdhc.h>
+#include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/pm/policy.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
+#include "pmu_mw320.h"
+#include "wifi_mw320_cmd.h"
+
 LOG_MODULE_REGISTER(wifi_mw320_sdio, CONFIG_WIFI_LOG_LEVEL);
+
+#define MW320_WIFIWKUP_IRQN 62
 
 /* 'WLFW' flash wrapper header magic (little-endian) or raw helper cmd 1 */
 #define WLAN_FW_MAGIC_WLFW 0x57464C57UL
@@ -34,6 +40,7 @@ static struct k_mutex sdio_bus_lock;
 static struct k_mutex cmd_lock;
 static struct k_mutex data_tx_lock;
 static struct k_mutex cmd_wait_lock;
+static struct k_mutex ps_lock;
 
 static struct k_sem sdio_int_sem;
 static struct k_sem cmd_resp_sem;
@@ -46,12 +53,17 @@ static uint8_t curr_wr_port = 1U;
 static uint8_t curr_rd_port = 1U;
 static uint8_t cmd_seq_num;
 static bool rx_thread_started;
+static bool wifi_wkup_irq_connected;
 static volatile bool sdio_bus_active;
+static volatile bool card_sleeping;
+static uint32_t ps_sleep_count;
+static uint32_t ps_awake_count;
 #if defined(CONFIG_PM)
 static bool sdio_pm_locked;
 #endif
 
 static void sdio_pm_lock_acquire(void);
+static void sdio_pm_lock_release(void);
 
 /* Pending synchronous HostCmd waiter state (protected by cmd_wait_lock) */
 static struct {
@@ -258,6 +270,95 @@ static int sdio_refresh_mp_regs(uint8_t* ireg_out, uint16_t* rd_bitmap_out) {
     return 0;
 }
 
+static void wifi_wkup_isr(const void* arg) {
+    ARG_UNUSED(arg);
+    pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_WLAN);
+    pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_WLAN, false);
+    k_sem_give(&sdio_int_sem);
+}
+
+static void sdio_send_sleep_confirm_and_power_down(void) {
+    if (k_mutex_lock(&cmd_lock, K_NO_WAIT) != 0) {
+        return;
+    }
+    if (k_mutex_lock(&data_tx_lock, K_NO_WAIT) != 0) {
+        k_mutex_unlock(&cmd_lock);
+        return;
+    }
+
+    k_mutex_lock(&ps_lock, K_FOREVER);
+    if (!card_sleeping && sdio_bus_active) {
+        /* 4-byte SDIO header + 8-byte HostCmd header + 4-byte SLEEP_CONFIRM */
+        uint8_t cfm[16] = {0};
+        sys_put_le16((uint16_t)sizeof(cfm), &cfm[0]);
+        sys_put_le16(SD8801_PKT_TYPE_CMD, &cfm[2]);
+        sys_put_le16(HOSTCMD_CMD_802_11_PS_MODE_ENH, &cfm[4]);
+        sys_put_le16(12U, &cfm[6]);
+        sys_put_le16(0U, &cfm[8]);
+        sys_put_le16(0U, &cfm[10]);
+        sys_put_le16(SD8801_PS_ACT_SLEEP_CONFIRM, &cfm[12]);
+        sys_put_le16(0U, &cfm[14]); /* resp_ctrl = RESP_NOT_NEEDED */
+
+        int rc = sdio_cmd53(true, 1U, card_ioport + SD8801_CTRL_PORT, 1U,
+                            sizeof(cfm), cfm);
+        if (rc == 0) {
+            (void)sdio_cmd52_write(1U, SD8801_HOST_TO_CARD_EVENT_REG,
+                                   SD8801_HOST_POWER_DOWN);
+            card_sleeping = true;
+            ps_sleep_count++;
+            pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_WLAN);
+            pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_WLAN, true);
+            sdio_pm_lock_release();
+        }
+    }
+    k_mutex_unlock(&ps_lock);
+
+    k_mutex_unlock(&data_tx_lock);
+    k_mutex_unlock(&cmd_lock);
+}
+
+int wifi_sdio_wakeup_card(void) {
+    if (!card_sleeping) {
+        return 0;
+    }
+
+    k_mutex_lock(&ps_lock, K_FOREVER);
+    if (!card_sleeping) {
+        k_mutex_unlock(&ps_lock);
+        return 0;
+    }
+
+    sdio_pm_lock_acquire();
+    pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_WLAN, false);
+    pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_WLAN);
+
+    pmu_mw320_wlan_wakeup_pulse();
+    int rc = sdio_cmd52_write(1U, SD8801_HOST_TO_CARD_EVENT_REG,
+                              SD8801_HOST_POWER_UP);
+    if (rc == 0) {
+        rc = sdio_poll_card_status(SD8801_DN_LD_CARD_RDY, 50U);
+    }
+
+    card_sleeping = false;
+    k_mutex_unlock(&ps_lock);
+
+    k_sem_give(&sdio_int_sem);
+    return rc;
+}
+
+void wifi_sdio_get_ps_stats(uint32_t* sleep_cnt, uint32_t* awake_cnt,
+                            bool* sleeping) {
+    if (sleep_cnt != NULL) {
+        *sleep_cnt = ps_sleep_count;
+    }
+    if (awake_cnt != NULL) {
+        *awake_cnt = ps_awake_count;
+    }
+    if (sleeping != NULL) {
+        *sleeping = card_sleeping;
+    }
+}
+
 static void sdio_handle_ctrl_packet(const uint8_t* buf, size_t total_read) {
     if (total_read < (SD8801_INTF_HDR_LEN + 4U)) {
         return;
@@ -273,6 +374,17 @@ static void sdio_handle_ctrl_packet(const uint8_t* buf, size_t total_read) {
     }
 
     if (pkt_type == SD8801_PKT_TYPE_EVENT) {
+        uint32_t event_id = sys_get_le32(&buf[SD8801_INTF_HDR_LEN]) & 0xFFFFU;
+        if (event_id == SD8801_EVENT_PS_SLEEP) {
+            sdio_send_sleep_confirm_and_power_down();
+            return;
+        }
+        if (event_id == SD8801_EVENT_PS_AWAKE) {
+            card_sleeping = false;
+            sdio_pm_lock_acquire();
+            ps_awake_count++;
+            return;
+        }
         if (g_event_cb != NULL) {
             g_event_cb(buf + SD8801_INTF_HDR_LEN, pkt_len - SD8801_INTF_HDR_LEN,
                        g_cb_user_data);
@@ -358,6 +470,14 @@ static void sdio_rx_thread_fn(void* p1, void* p2, void* p3) {
             if (!sdio_bus_active) {
                 continue;
             }
+        } else if (card_sleeping) {
+            (void)k_sem_take(&sdio_int_sem, K_FOREVER);
+            if (!sdio_bus_active) {
+                continue;
+            }
+            if (card_sleeping) {
+                (void)wifi_sdio_wakeup_card();
+            }
         } else {
             bool cmd_inflight;
             k_mutex_lock(&cmd_wait_lock, K_FOREVER);
@@ -369,10 +489,13 @@ static void sdio_rx_thread_fn(void* p1, void* p2, void* p3) {
             if (!sdio_bus_active) {
                 continue;
             }
+            if (card_sleeping) {
+                (void)wifi_sdio_wakeup_card();
+            }
         }
 
         uint32_t desync_retries = 0U;
-        while (true) {
+        while (!card_sleeping) {
             uint8_t ireg = 0U;
             uint16_t rd_bitmap = 0U;
             if (sdio_refresh_mp_regs(&ireg, &rd_bitmap) != 0) {
@@ -564,9 +687,17 @@ int wifi_sdio_bus_init(const struct device* sdhc_dev,
         k_mutex_init(&cmd_lock);
         k_mutex_init(&data_tx_lock);
         k_mutex_init(&cmd_wait_lock);
+        k_mutex_init(&ps_lock);
         k_sem_init(&sdio_int_sem, 0, 1);
         k_sem_init(&cmd_resp_sem, 0, 1);
         k_sem_init(&tx_port_sem, 0, 1);
+    }
+
+    card_sleeping = false;
+    if (!wifi_wkup_irq_connected) {
+        wifi_wkup_irq_connected = true;
+        IRQ_CONNECT(MW320_WIFIWKUP_IRQN, 3, wifi_wkup_isr, NULL, 0);
+        irq_enable(MW320_WIFIWKUP_IRQN);
     }
 
     struct sdhc_io ios = {
@@ -756,6 +887,9 @@ static void sdio_ensure_rx_thread_running(void) {
 
 void wifi_sdio_bus_shutdown(void) {
     sdio_bus_active = false;
+    card_sleeping = false;
+    pmu_mw320_wakeup_enable(PMU_MW320_WAKEUP_WLAN, false);
+    pmu_mw320_wakeup_clear(PMU_MW320_WAKEUP_WLAN);
     sdio_pm_lock_release();
     if (g_sdhc_dev != NULL) {
         (void)sdhc_disable_interrupt(g_sdhc_dev, SDHC_INT_SDIO);
@@ -961,6 +1095,12 @@ int wifi_sdio_exec_cmd(uint8_t bss_type, uint16_t cmd_id,
 
     k_mutex_lock(&cmd_lock, K_FOREVER);
 
+    int wake_rc = wifi_sdio_wakeup_card();
+    if (wake_rc != 0) {
+        k_mutex_unlock(&cmd_lock);
+        return wake_rc;
+    }
+
     memset(sdio_cmd_buf, 0, padded_len);
     cmd_seq_num++;
     uint16_t seq_field = (uint16_t)((uint16_t)cmd_seq_num |
@@ -1050,6 +1190,12 @@ int wifi_sdio_send_data(uint8_t bss_type, const uint8_t* eth_frame,
     }
 
     k_mutex_lock(&data_tx_lock, K_FOREVER);
+
+    int wake_rc = wifi_sdio_wakeup_card();
+    if (wake_rc != 0) {
+        k_mutex_unlock(&data_tx_lock);
+        return wake_rc;
+    }
 
     uint16_t port_mask = (uint16_t)BIT(curr_wr_port);
     bool port_ready = false;

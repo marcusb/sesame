@@ -731,3 +731,81 @@ int wifi_cmd_uap_stop(void) {
     return wifi_sdio_exec_cmd(SD8801_BSS_TYPE_UAP, HOSTCMD_CMD_UAP_BSS_STOP,
                               NULL, 0U, NULL, 0U, NULL, 2000U);
 }
+
+#define TLV_TYPE_AUTO_DS_PARAM 0x0171U
+#define TLV_TYPE_PS_PARAM 0x0172U
+
+int wifi_cmd_ps_set_auto_ds(bool enable, uint16_t idle_timeout_ms) {
+    uint8_t req[16];
+    size_t pos = 0U;
+
+    sys_put_le16(enable ? SD8801_PS_ACT_EN_AUTO_PS : SD8801_PS_ACT_DIS_AUTO_PS,
+                 &req[pos]);
+    pos += 2U;
+    sys_put_le16(SD8801_PS_BITMAP_AUTO_DS, &req[pos]);
+    pos += 2U;
+
+    if (enable) {
+        uint8_t ds_val[2];
+        sys_put_le16(idle_timeout_ms, ds_val);
+        pos +=
+            tlv_put(&req[pos], TLV_TYPE_AUTO_DS_PARAM, ds_val, sizeof(ds_val));
+    }
+
+    return wifi_sdio_exec_cmd(SD8801_BSS_TYPE_STA,
+                              HOSTCMD_CMD_802_11_PS_MODE_ENH, req, pos, NULL,
+                              0U, NULL, 2000U);
+}
+
+int wifi_cmd_ps_set_ieee(bool enable, uint16_t dtims, uint16_t delay_to_ps_ms) {
+    uint8_t req[32];
+    size_t pos = 0U;
+
+    sys_put_le16(enable ? SD8801_PS_ACT_EN_AUTO_PS : SD8801_PS_ACT_DIS_AUTO_PS,
+                 &req[pos]);
+    pos += 2U;
+    sys_put_le16(SD8801_PS_BITMAP_STA_PS, &req[pos]);
+    pos += 2U;
+
+    if (enable) {
+        uint8_t ps_body[14];
+        /* null_pkt_interval=0, multiple_dtims, bcn_miss_timeout=30,
+         * local_listen_interval=0, adhoc_wake_period=0, mode=1 (auto),
+         * delay_to_ps
+         */
+        sys_put_le16(0U, &ps_body[0]);
+        sys_put_le16((dtims == 0U) ? 1U : dtims, &ps_body[2]);
+        sys_put_le16(30U, &ps_body[4]);
+        sys_put_le16(0U, &ps_body[6]);
+        sys_put_le16(0U, &ps_body[8]);
+        sys_put_le16(1U, &ps_body[10]);
+        sys_put_le16(delay_to_ps_ms, &ps_body[12]);
+        pos += tlv_put(&req[pos], TLV_TYPE_PS_PARAM, ps_body, sizeof(ps_body));
+    }
+
+    return wifi_sdio_exec_cmd(SD8801_BSS_TYPE_STA,
+                              HOSTCMD_CMD_802_11_PS_MODE_ENH, req, pos, NULL,
+                              0U, NULL, 2000U);
+}
+
+int wifi_cmd_hs_configure(uint32_t conditions, uint8_t gpio, uint8_t gap) {
+    uint8_t req[8];
+    sys_put_le16(SD8801_HS_ACT_CONFIGURE, &req[0]);
+    sys_put_le32(conditions, &req[2]);
+    req[6] = gpio;
+    req[7] = gap;
+
+    return wifi_sdio_exec_cmd(SD8801_BSS_TYPE_STA,
+                              HOSTCMD_CMD_802_11_HS_CFG_ENH, req, sizeof(req),
+                              NULL, 0U, NULL, 2000U);
+}
+
+int wifi_cmd_hs_activate(void) {
+    uint8_t req[4];
+    sys_put_le16(SD8801_HS_ACT_ACTIVATE, &req[0]);
+    sys_put_le16(1U, &req[2]); /* resp_ctrl = RESP_NEEDED */
+
+    return wifi_sdio_exec_cmd(SD8801_BSS_TYPE_STA,
+                              HOSTCMD_CMD_802_11_HS_CFG_ENH, req, sizeof(req),
+                              NULL, 0U, NULL, 2000U);
+}

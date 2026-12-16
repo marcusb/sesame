@@ -41,6 +41,7 @@ struct wifi_mw320_data {
     struct k_work scan_work;
     struct k_work mcast_work;
     struct k_work addba_work;
+    struct k_work hs_activate_work;
 
     uint8_t mac_addr[6];
     char fw_ver[WIFI_MW320_VER_STR_MAX];
@@ -91,6 +92,11 @@ struct wifi_mw320_data {
     void* fw_user_data;
     size_t fw_max_size;
     bool reload_on_resume;
+
+    /* WLAN WPM1 power-save policy (IEEE 802.11 DTIM PS for STA) */
+    bool ps_enabled;
+    uint16_t ps_listen_interval;
+    uint16_t ps_timeout_ms;
 };
 
 K_THREAD_STACK_DEFINE(wifi_mgmt_wq_stack, CONFIG_WIFI_MW320_MGMT_STACK_SIZE);
@@ -138,6 +144,20 @@ static void addba_work_fn(struct k_work* work) {
 
     if (valid && drv->fw_ready) {
         (void)wifi_cmd_decline_addba(&req);
+    }
+}
+
+static void hs_activate_work_fn(struct k_work* work) {
+    struct wifi_mw320_data* drv =
+        CONTAINER_OF(work, struct wifi_mw320_data, hs_activate_work);
+
+    if (!drv->fw_ready) {
+        return;
+    }
+
+    int rc = wifi_cmd_hs_activate();
+    if (rc != 0) {
+        LOG_WRN("HS_ACTIVATE failed (%d)", rc);
     }
 }
 
@@ -336,6 +356,10 @@ static void wifi_mw320_event_cb(const uint8_t* evt_buf, size_t len,
             }
             break;
 
+        case SD8801_EVENT_HS_ACT_REQ:
+            k_work_submit_to_queue(&drv->mgmt_wq, &drv->hs_activate_work);
+            break;
+
         default:
             LOG_DBG("SD8801 event 0x%04x (len=%zu bss=%u)", event_id, len,
                     bss_type);
@@ -384,6 +408,7 @@ static void connect_work_fn(struct k_work* work) {
         (void)wifi_cmd_uap_stop();
     }
     if (was_sta) {
+        (void)wifi_cmd_ps_set_ieee(false, 0U, 0U);
         (void)wifi_cmd_deauthenticate(old_bssid);
     }
 
@@ -497,6 +522,13 @@ static void connect_work_fn(struct k_work* work) {
     k_mutex_unlock(&drv->state_lock);
 
     wifi_mw320_sync_mcast(drv);
+    if (drv->ps_enabled) {
+        int ps_rc = wifi_cmd_ps_set_ieee(true, drv->ps_listen_interval,
+                                         drv->ps_timeout_ms);
+        if (ps_rc != 0) {
+            LOG_WRN("Failed to enable WPM1 IEEE PS (%d)", ps_rc);
+        }
+    }
     net_eth_carrier_on(drv->iface);
     wifi_mgmt_raise_connect_result_event(drv->iface, WIFI_STATUS_CONN_SUCCESS);
     k_mutex_unlock(&drv->mgmt_op_lock);
@@ -755,6 +787,7 @@ static int wifi_mw320_mgmt_disconnect(const struct device* dev,
     k_mutex_unlock(&drv->state_lock);
 
     if (was_connected) {
+        (void)wifi_cmd_ps_set_ieee(false, 0U, 0U);
         (void)wifi_cmd_deauthenticate(bssid);
         net_eth_carrier_off(iface);
         wifi_mgmt_raise_disconnect_result_event(iface, 0);
@@ -793,6 +826,7 @@ static int wifi_mw320_mgmt_ap_enable(const struct device* dev,
     k_mutex_unlock(&drv->state_lock);
 
     if (was_sta) {
+        (void)wifi_cmd_ps_set_ieee(false, 0U, 0U);
         (void)wifi_cmd_deauthenticate(old_bssid);
     }
     if (stop_uap) {
@@ -903,6 +937,73 @@ static int wifi_mw320_mgmt_get_version(const struct device* dev,
     return 0;
 }
 
+static int wifi_mw320_mgmt_set_ps(const struct device* dev,
+                                  struct net_if* iface,
+                                  struct wifi_ps_params* params) {
+    ARG_UNUSED(iface);
+    struct wifi_mw320_data* drv = dev->data;
+
+    if (params == NULL) {
+        return -EINVAL;
+    }
+
+    k_mutex_lock(&drv->mgmt_op_lock, K_FOREVER);
+
+    int rc = 0;
+    switch (params->type) {
+        case WIFI_PS_PARAM_STATE: {
+            bool enable = (params->enabled == WIFI_PS_ENABLED);
+            drv->ps_enabled = enable;
+            if (drv->fw_ready && drv->sta_connected && !drv->uap_active) {
+                rc = wifi_cmd_ps_set_ieee(enable, drv->ps_listen_interval,
+                                          drv->ps_timeout_ms);
+            }
+            break;
+        }
+        case WIFI_PS_PARAM_LISTEN_INTERVAL:
+            drv->ps_listen_interval =
+                (params->listen_interval == 0U) ? 1U : params->listen_interval;
+            if (drv->fw_ready && drv->sta_connected && drv->ps_enabled) {
+                rc = wifi_cmd_ps_set_ieee(true, drv->ps_listen_interval,
+                                          drv->ps_timeout_ms);
+            }
+            break;
+        case WIFI_PS_PARAM_TIMEOUT:
+            drv->ps_timeout_ms = (uint16_t)params->timeout_ms;
+            if (drv->fw_ready && drv->sta_connected && drv->ps_enabled) {
+                rc = wifi_cmd_ps_set_ieee(true, drv->ps_listen_interval,
+                                          drv->ps_timeout_ms);
+            }
+            break;
+        default:
+            params->fail_reason = WIFI_PS_PARAM_FAIL_OPERATION_NOT_SUPPORTED;
+            rc = -ENOTSUP;
+            break;
+    }
+
+    k_mutex_unlock(&drv->mgmt_op_lock);
+    return rc;
+}
+
+static int wifi_mw320_mgmt_get_ps_config(const struct device* dev,
+                                         struct net_if* iface,
+                                         struct wifi_ps_config* config) {
+    ARG_UNUSED(iface);
+    struct wifi_mw320_data* drv = dev->data;
+
+    if (config == NULL) {
+        return -EINVAL;
+    }
+
+    memset(config, 0, sizeof(*config));
+    config->ps_params.enabled =
+        drv->ps_enabled ? WIFI_PS_ENABLED : WIFI_PS_DISABLED;
+    config->ps_params.listen_interval = drv->ps_listen_interval;
+    config->ps_params.timeout_ms = drv->ps_timeout_ms;
+    config->ps_params.wakeup_mode = WIFI_PS_WAKEUP_MODE_DTIM;
+    return 0;
+}
+
 static const struct wifi_mgmt_ops wifi_mw320_mgmt_ops = {
     .scan = wifi_mw320_mgmt_scan,
     .connect = wifi_mw320_mgmt_connect,
@@ -911,6 +1012,8 @@ static const struct wifi_mgmt_ops wifi_mw320_mgmt_ops = {
     .ap_disable = wifi_mw320_mgmt_ap_disable,
     .iface_status = wifi_mw320_mgmt_iface_status,
     .get_version = wifi_mw320_mgmt_get_version,
+    .set_power_save = wifi_mw320_mgmt_set_ps,
+    .get_power_save_config = wifi_mw320_mgmt_get_ps_config,
 };
 
 static int wifi_mw320_set_config(const struct device* dev, struct net_if* iface,
@@ -1053,6 +1156,11 @@ static int wifi_mw320_init(const struct device* dev) {
     k_work_init(&drv->scan_work, scan_work_fn);
     k_work_init(&drv->mcast_work, mcast_work_fn);
     k_work_init(&drv->addba_work, addba_work_fn);
+    k_work_init(&drv->hs_activate_work, hs_activate_work_fn);
+
+    drv->ps_enabled = true;
+    drv->ps_listen_interval = 1U;
+    drv->ps_timeout_ms = 500U;
 
     k_work_queue_init(&drv->mgmt_wq);
     struct k_work_queue_config wq_cfg = {

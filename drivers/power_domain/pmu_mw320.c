@@ -275,6 +275,19 @@ void pmu_mw320_reboot_wlan_reset(void) {
     pmu_mw320_unlock(key);
 }
 
+void pmu_mw320_wlan_wakeup_pulse(void) {
+    k_spinlock_key_t key = pmu_mw320_lock();
+    uint32_t ctrl1 = sys_read32(MW320_PMU_BASE + MW320_PMU_WLAN_CTRL1_OFF);
+    sys_write32(ctrl1 | MW320_PMU_WLAN_CTRL1_MCI_WL_WAKEUP,
+                MW320_PMU_BASE + MW320_PMU_WLAN_CTRL1_OFF);
+    for (volatile uint32_t i = 0U; i < 400U; i++) {
+        __NOP();
+    }
+    sys_write32(ctrl1 & ~MW320_PMU_WLAN_CTRL1_MCI_WL_WAKEUP,
+                MW320_PMU_BASE + MW320_PMU_WLAN_CTRL1_OFF);
+    pmu_mw320_unlock(key);
+}
+
 bool pmu_mw320_pm3_is_supported(void) {
     if ((uintptr_t)_end > MW320_PM3_SRAM0_LIMIT) {
         return false;

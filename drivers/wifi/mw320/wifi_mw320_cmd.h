@@ -24,17 +24,32 @@
 #define HOSTCMD_CMD_11N_CFG 0x00CDU
 #define HOSTCMD_CMD_11N_ADDBA_RSP 0x00CFU
 #define HOSTCMD_CMD_AMSDU_AGGR_CTRL 0x00DFU
+#define HOSTCMD_CMD_802_11_PS_MODE_ENH 0x00E4U
+#define HOSTCMD_CMD_802_11_HS_CFG_ENH 0x00E5U
+
+/* Enhanced PS actions & bitmaps */
+#define SD8801_PS_ACT_GET_PS 0x0000U
+#define SD8801_PS_ACT_SLEEP_CONFIRM 0x0005U
+#define SD8801_PS_ACT_DIS_AUTO_PS 0x00FEU
+#define SD8801_PS_ACT_EN_AUTO_PS 0x00FFU
+#define SD8801_PS_BITMAP_AUTO_DS 0x0001U
+#define SD8801_PS_BITMAP_STA_PS 0x0010U
+#define SD8801_HS_ACT_CONFIGURE 0x0001U
+#define SD8801_HS_ACT_ACTIVATE 0x0002U
 
 /* Firmware async Event IDs (MLAN_TYPE_EVENT) */
 #define SD8801_EVENT_LINK_LOST 0x0003U
 #define SD8801_EVENT_DEAUTHENTICATED 0x0008U
 #define SD8801_EVENT_DISASSOCIATED 0x0009U
+#define SD8801_EVENT_PS_AWAKE 0x000AU
+#define SD8801_EVENT_PS_SLEEP 0x000BU
 #define SD8801_EVENT_PORT_RELEASE 0x002BU
 #define SD8801_EVENT_UAP_STA_DEAUTH 0x002CU
 #define SD8801_EVENT_UAP_STA_ASSOC 0x002DU
 #define SD8801_EVENT_UAP_BSS_START 0x002EU
 #define SD8801_EVENT_UAP_BSS_IDLE 0x0043U
 #define SD8801_EVENT_UAP_BSS_ACTIVE 0x0044U
+#define SD8801_EVENT_HS_ACT_REQ 0x0047U
 #define SD8801_EVENT_ADDBA 0x0033U
 
 /* Special RxPD rx_pkt_type values */
@@ -112,5 +127,13 @@ int wifi_cmd_uap_start(const uint8_t* ssid, size_t ssid_len, uint8_t channel,
                        size_t psk_len);
 
 int wifi_cmd_uap_stop(void);
+
+int wifi_cmd_ps_set_auto_ds(bool enable, uint16_t idle_timeout_ms);
+
+int wifi_cmd_ps_set_ieee(bool enable, uint16_t dtims, uint16_t delay_to_ps_ms);
+
+int wifi_cmd_hs_configure(uint32_t conditions, uint8_t gpio, uint8_t gap);
+
+int wifi_cmd_hs_activate(void);
 
 #endif /* DRIVERS_WIFI_MW320_WIFI_MW320_CMD_H_ */

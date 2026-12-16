@@ -56,6 +56,9 @@ void pmu_mw320_set_sys_clk_source_locked(uint32_t src);
 /* Power-cycle the WLAN domain before system reboot. */
 void pmu_mw320_reboot_wlan_reset(void);
 
+/* Pulse PMU->WLAN_CTRL1.MCI_WL_WAKEUP to wake the SD8801 radio from WPM1. */
+void pmu_mw320_wlan_wakeup_pulse(void);
+
 /* Assembly PM3 CPU context save/restore entry (pm3_mw320.S). */
 int mw320_pm3_sleep_cpu(void);
 
