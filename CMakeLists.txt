@@ -149,8 +149,8 @@ endif()
 if(REUSE_PREBUILT_CHIP)
     list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/modules/chip_prebuilt)
 else()
-    # Inject IPv6 multicast implementation for mDNS in CHIP
-    set(CHIP_CFLAGS "${CHIP_CFLAGS} -DIPV6_MULTICAST_IMPLEMENTED=1 -Dipv6mr_interface=ipv6mr_ifindex")
+    # Inject IPv6 multicast implementation and TF-PSA-Crypto config for CHIP
+    set(CHIP_CFLAGS "${CHIP_CFLAGS} -DIPV6_MULTICAST_IMPLEMENTED=1 -Dipv6mr_interface=ipv6mr_ifindex -DTF_PSA_CRYPTO_CONFIG_FILE=\\\"config-tf-psa-crypto.h\\\"")
     list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/connectedhomeip/config/zephyr/chip-module)
 endif()
 

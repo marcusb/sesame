@@ -2,7 +2,9 @@ description: Marvell SD8801 on-SoC SDIO Wi-Fi controller (NXP 88MW320)
 
 compatible: "marvell,sd8801-wifi"
 
-include: base.yaml
+include:
+  - base.yaml
+  - wifi-native.yaml
 
 on-bus: sd
 

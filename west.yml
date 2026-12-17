@@ -13,7 +13,7 @@ manifest:
 
     - name: zephyr
       remote: zephyrproject-rtos
-      revision: main
+      revision: f2047aca8c74cc31cb1459329dca433cd28f578f
       import:
         path-prefix: deps
 
