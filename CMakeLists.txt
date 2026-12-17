@@ -246,6 +246,14 @@ if(CONFIG_BOOTLOADER_MCUBOOT)
         src/ota.c
         src/ota_client.c
     )
+    zephyr_ld_options(
+        -Wl,--wrap=flash_img_get_upload_slot
+        -Wl,--wrap=boot_fetch_active_slot
+        -Wl,--wrap=boot_request_upgrade_multi
+        -Wl,--wrap=boot_is_img_confirmed
+        -Wl,--wrap=boot_write_img_confirmed
+        -Wl,--wrap=boot_write_img_confirmed_multi
+    )
 else()
     target_sources(app PRIVATE
         src/mcuboot_updater.c

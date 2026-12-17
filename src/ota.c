@@ -11,6 +11,7 @@
 #include <zephyr/dfu/mcuboot.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/mgmt/fota_http.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/reboot.h>
 
@@ -132,7 +133,7 @@ bool my_boot_is_img_confirmed(void) {
 }
 
 void check_ota_test_image() {
-    if (!my_boot_is_img_confirmed()) {
+    if (fota_http_confirm_pending()) {
         ota_status = OTA_STATUS_TESTING;
         LOG_INF("OTA test image running");
     }
@@ -160,12 +161,58 @@ int my_boot_set_confirmed(void) {
 }
 
 int ota_promote_image() {
-    if (ota_status == OTA_STATUS_TESTING) {
-        int res = my_boot_set_confirmed();
+    if (fota_http_confirm_pending()) {
+        int res = fota_http_confirm(0);
         LOG_INF("promoted OTA test image, result=%d", res);
-        ota_status = OTA_STATUS_NONE;
-        set_ota_led_pattern(LED_GREEN, LED_GREEN, LED_OFF, LED_OFF);
+        if (res == 0) {
+            ota_status = OTA_STATUS_NONE;
+            set_ota_led_pattern(LED_GREEN, LED_GREEN, LED_OFF, LED_OFF);
+        }
         return res;
     }
     return -1;
+}
+
+/*
+ * Linker --wrap overrides so Zephyr's flash_img, mcuboot, and fota_http
+ * resolve the active/inactive slot via FLASHC->FAOFFR in Direct-XIP mode
+ * without modifying the upstream Zephyr tree.
+ */
+uint8_t __wrap_flash_img_get_upload_slot(void) {
+    if (my_boot_fetch_active_slot() == 1) {
+        return PARTITION_ID(slot0_partition);
+    }
+    return PARTITION_ID(slot1_partition);
+}
+
+uint8_t __wrap_boot_fetch_active_slot(void) {
+    if (my_boot_fetch_active_slot() == 1) {
+        return PARTITION_ID(slot1_partition);
+    }
+    return PARTITION_ID(slot0_partition);
+}
+
+int __wrap_boot_request_upgrade_multi(int image_index, int permanent) {
+    if (image_index != 0) {
+        return -ENODEV;
+    }
+    const struct flash_area* fap;
+    int rc = flash_area_open(__wrap_flash_img_get_upload_slot(), &fap);
+    if (rc != 0) {
+        return rc;
+    }
+    rc = boot_set_next(fap, permanent != 0, false);
+    flash_area_close(fap);
+    return rc;
+}
+
+bool __wrap_boot_is_img_confirmed(void) { return my_boot_is_img_confirmed(); }
+
+int __wrap_boot_write_img_confirmed(void) { return my_boot_set_confirmed(); }
+
+int __wrap_boot_write_img_confirmed_multi(int image_index) {
+    if (image_index != 0) {
+        return -ENODEV;
+    }
+    return my_boot_set_confirmed();
 }
