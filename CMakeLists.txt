@@ -1,6 +1,8 @@
 # Zephyr Standalone Application CMakeLists.txt
 cmake_minimum_required(VERSION 3.20.0)
 
+set(CMAKE_POLICY_DEFAULT_CMP0219 NEW)
+
 # Register this repository as a Zephyr module (provides MW320 platform drivers)
 list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -150,7 +152,7 @@ if(REUSE_PREBUILT_CHIP)
     list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/modules/chip_prebuilt)
 else()
     # Inject IPv6 multicast implementation and TF-PSA-Crypto config for CHIP
-    set(CHIP_CFLAGS "${CHIP_CFLAGS} -DIPV6_MULTICAST_IMPLEMENTED=1 -Dipv6mr_interface=ipv6mr_ifindex -DTF_PSA_CRYPTO_CONFIG_FILE=\\\"config-tf-psa-crypto.h\\\"")
+    set(CHIP_CFLAGS "${CHIP_CFLAGS} -DIPV6_MULTICAST_IMPLEMENTED=1 -Dipv6mr_interface=ipv6mr_ifindex -DTF_PSA_CRYPTO_CONFIG_FILE=\"config-tf-psa-crypto.h\"")
     list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/connectedhomeip/config/zephyr/chip-module)
 endif()
 
