@@ -16,6 +16,7 @@
 #include <zephyr/sys/reboot.h>
 
 #include "controller.h"
+#include "diag.h"
 #include "leds.h"
 #include "mw320_soc_regs.h"
 
@@ -99,6 +100,7 @@ int ota_finish(ota_upd_state_t* ota_state) {
 
     ota_status = OTA_STATUS_UPLOADED;
     LOG_INF("new OTA test image uploaded successfully. rebooting");
+    diag_record_snapshot(DIAG_REBOOT_OTA);
     k_msleep(250);
     sys_reboot(SYS_REBOOT_COLD);
     return res;

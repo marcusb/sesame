@@ -19,6 +19,7 @@
 #ifdef CONFIG_BOOTLOADER_MCUBOOT
 #include "ota.h"
 #endif
+#include "diag.h"
 #include "log_ring_buf.h"
 #include "mcuboot_info.h"
 #include "mcuboot_updater.h"
@@ -62,6 +63,7 @@ static int cfg_handler(struct http_client_ctx* client,
                        const struct http_request_ctx* req,
                        struct http_response_ctx* res, void* user_data) {
     if (status == HTTP_SERVER_REQUEST_DATA_FINAL) {
+        diag_record_http_activity();
         ctrl_msg_type_t type = (ctrl_msg_type_t)(uintptr_t)user_data;
         const pb_msgdesc_t* desc = NULL;
         if (type == CTRL_MSG_WIFI_CONFIG) {
@@ -112,6 +114,7 @@ static int time_handler(struct http_client_ctx* client,
                         struct http_response_ctx* response_ctx,
                         void* user_data) {
     if (status == HTTP_SERVER_REQUEST_DATA_FINAL) {
+        diag_record_http_activity();
         static char time_buf[64];
         struct timespec ts;
         sys_clock_gettime(SYS_CLOCK_REALTIME, &ts);
@@ -136,6 +139,7 @@ static int version_handler(struct http_client_ctx* client,
                            const struct http_request_ctx* req,
                            struct http_response_ctx* res, void* user_data) {
     if (status == HTTP_SERVER_REQUEST_DATA_FINAL) {
+        diag_record_http_activity();
         static char buf[384];
         const struct mcuboot_info* mb = mcuboot_get_info();
         char mcuboot_buf[128];
@@ -244,6 +248,7 @@ static int open_handler(struct http_client_ctx* client,
                         const struct http_request_ctx* req,
                         struct http_response_ctx* res, void* user_data) {
     if (status == HTTP_SERVER_REQUEST_DATA_FINAL) {
+        diag_record_http_activity();
         LOG_INF("open_handler called!");
         if (check_pic_updating(res)) {
             return 0;

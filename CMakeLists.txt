@@ -238,6 +238,7 @@ target_sources(app PRIVATE
     src/ws_logs.c
     src/partition.c
     src/boot_utils.c
+    src/diag.c
 )
 
 if(CONFIG_BOOTLOADER_MCUBOOT)

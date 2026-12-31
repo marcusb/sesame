@@ -12,8 +12,10 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_DBG);
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
 
+#include "boot_utils.h"
 #include "config_manager.h"
 #include "controller.h"
+#include "diag.h"
 #include "leds.h"
 #include "matter_endpoints.h"
 #include "mqtt.h"
@@ -55,8 +57,6 @@ static void wifi_button_pressed(const struct device* dev,
 }
 #endif
 
-#include "boot_utils.h"
-
 struct mcuboot_info g_mcuboot_info;
 
 const struct mcuboot_info* mcuboot_get_info(void) { return &g_mcuboot_info; }
@@ -91,6 +91,8 @@ int main(void) {
         LOG_WRN("Failed to load config, using defaults");
     }
 
+    diag_init();
+
 #ifdef CONFIG_BOOTLOADER_MCUBOOT
     check_ota_test_image();
     if (ota_status == OTA_STATUS_TESTING) {
@@ -117,6 +119,7 @@ int main(void) {
     k_event_post(&network_events, L4_UP_EVENT);
     k_event_post(&network_events, IPV4_UP_EVENT);
     k_event_post(&network_events, IPV6_UP_EVENT);
+    diag_set_net_flags(true, true, true);
 #endif
 
     http_server_start();
@@ -137,6 +140,8 @@ int main(void) {
     matter_task_start();
 #endif
 
+    int64_t last_diag_update_ms = 0;
+
     while (1) {
         ctrl_msg_t msg;
         int get_ret = k_msgq_get(&ctrl_queue, &msg, K_MSEC(1000));
@@ -149,6 +154,7 @@ int main(void) {
                     app_config.network_config = msg.msg.network_cfg;
                     app_config.has_network_config = true;
                     if (save_network_config() == 0) {
+                        diag_record_snapshot(DIAG_REBOOT_CONFIG_SAVE);
                         k_msleep(1000);
                         sys_reboot(SYS_REBOOT_COLD);
                     } else {
@@ -160,6 +166,7 @@ int main(void) {
                     app_config.mqtt_config = msg.msg.mqtt_cfg;
                     app_config.has_mqtt_config = true;
                     if (save_mqtt_config() == 0) {
+                        diag_record_snapshot(DIAG_REBOOT_CONFIG_SAVE);
                         k_msleep(1000);
                         sys_reboot(SYS_REBOOT_COLD);
                     } else {
@@ -170,6 +177,7 @@ int main(void) {
                     app_config.logging_config = msg.msg.logging_cfg;
                     app_config.has_logging_config = true;
                     if (save_logging_config() == 0) {
+                        diag_record_snapshot(DIAG_REBOOT_CONFIG_SAVE);
                         k_msleep(1000);
                         sys_reboot(SYS_REBOOT_COLD);
                     } else {
@@ -179,6 +187,7 @@ int main(void) {
                     break;
                 case CTRL_MSG_RESTART:
                     LOG_INF("Restarting system...");
+                    diag_record_snapshot(DIAG_REBOOT_HTTP_RESTART);
                     k_msleep(500);
                     sys_reboot(SYS_REBOOT_COLD);
                     break;
@@ -248,6 +257,12 @@ int main(void) {
                 default:
                     break;
             }
+        }
+
+        int64_t now_ms = k_uptime_get();
+        if (now_ms - last_diag_update_ms >= 10000) {
+            diag_record_update_live();
+            last_diag_update_ms = now_ms;
         }
 
 #if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))

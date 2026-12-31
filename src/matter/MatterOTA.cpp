@@ -12,6 +12,7 @@
 #include <zephyr/sys/reboot.h>
 
 #include "controller.h"
+#include "diag.h"
 #include "matter_endpoints.h"
 #include "ota.h"
 
@@ -72,8 +73,10 @@ class OTAImageProcessorImpl : public OTAImageProcessorInterface {
     }
 
     CHIP_ERROR Apply() override {
-        DeviceLayer::SystemLayer().ScheduleLambda(
-            [] { sys_reboot(SYS_REBOOT_COLD); });
+        DeviceLayer::SystemLayer().ScheduleLambda([] {
+            diag_record_snapshot(DIAG_REBOOT_OTA);
+            sys_reboot(SYS_REBOOT_COLD);
+        });
         return CHIP_NO_ERROR;
     }
 

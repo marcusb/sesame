@@ -1,0 +1,4 @@
+tests:
+  diag.logic:
+    tags: diag
+    harness: ztest

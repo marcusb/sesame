@@ -26,6 +26,7 @@
 #include <drivers/wifi/wifi_mw320.h>
 #include <zephyr/storage/flash_map.h>
 #endif
+#include "diag.h"
 #include "leds.h"
 #include "network.h"
 #include "time_util.h"
@@ -114,6 +115,7 @@ static void sta_reconnect_handler(struct k_work* work) {
         return;
     }
 
+    diag_record_reconnect_attempt(sta_reconnect_backoff_sec);
     if (request_sta_connect(iface) != 0) {
         k_work_reschedule(&sta_reconnect_work,
                           K_SECONDS(sta_reconnect_backoff_sec));
@@ -170,8 +172,13 @@ static void rs_retry_handler(struct k_work* work) {
 #endif
 }
 
+static void sync_diag_net_flags(void) {
+    diag_set_net_flags(network_is_up(), network_has_ipv4(), network_has_ipv6());
+}
+
 static void ip_mgmt_event_handler(struct net_mgmt_event_callback* cb,
                                   uint64_t mgmt_event, struct net_if* iface) {
+    diag_record_net_event(mgmt_event);
     switch (mgmt_event) {
         case NET_EVENT_IPV4_ADDR_ADD: {
             if (cb->info) {
@@ -179,6 +186,7 @@ static void ip_mgmt_event_handler(struct net_mgmt_event_callback* cb,
                 LOG_INF("IPv4 address: %s",
                         net_addr_ntop(AF_INET, cb->info, buf, sizeof(buf)));
                 k_event_post(&network_events, IPV4_UP_EVENT);
+                sync_diag_net_flags();
                 k_work_reschedule(&sntp_sync_work, K_NO_WAIT);
             }
             break;
@@ -190,6 +198,7 @@ static void ip_mgmt_event_handler(struct net_mgmt_event_callback* cb,
                         net_addr_ntop(AF_INET6, cb->info, buf, sizeof(buf)));
                 if (!net_ipv6_is_ll_addr((struct in6_addr*)cb->info)) {
                     k_event_post(&network_events, IPV6_UP_EVENT);
+                    sync_diag_net_flags();
                     k_work_cancel_delayable(&rs_retry_work);
                 }
             }
@@ -240,10 +249,13 @@ static void ip_mgmt_event_handler(struct net_mgmt_event_callback* cb,
 
 static void wifi_mgmt_event_handler(struct net_mgmt_event_callback* cb,
                                     uint64_t mgmt_event, struct net_if* iface) {
+    diag_record_net_event(mgmt_event);
     if (mgmt_event == NET_EVENT_WIFI_CONNECT_RESULT) {
         const struct wifi_status* status = (const struct wifi_status*)cb->info;
         if (status != NULL && status->status != 0) {
             LOG_WRN("WiFi connect failed (status=%d)", status->status);
+            diag_record_wifi_disconnect(status->status,
+                                        sta_reconnect_backoff_sec);
             if (sta_mode_desired) {
                 LOG_INF("Retrying WiFi STA connect in %u s...",
                         sta_reconnect_backoff_sec);
@@ -269,6 +281,9 @@ static void wifi_mgmt_event_handler(struct net_mgmt_event_callback* cb,
         rs_retry_count = 0;
         k_work_reschedule(&rs_retry_work, K_MSEC(200));
     } else if (mgmt_event == NET_EVENT_WIFI_DISCONNECT_RESULT) {
+        const struct wifi_status* status = (const struct wifi_status*)cb->info;
+        int32_t st = (status != NULL) ? status->status : 0;
+        diag_record_wifi_disconnect(st, sta_reconnect_backoff_sec);
         k_work_cancel_delayable(&rs_retry_work);
         if (sta_mode_desired) {
             LOG_WRN("WiFi disconnected, reconnecting in %u s...",
@@ -294,13 +309,16 @@ static void wifi_mgmt_event_handler(struct net_mgmt_event_callback* cb,
 
 static void l4_event_handler(struct net_mgmt_event_callback* cb,
                              uint64_t mgmt_event, struct net_if* iface) {
+    diag_record_net_event(mgmt_event);
     if (mgmt_event == NET_EVENT_L4_CONNECTED) {
         k_work_reschedule(&sntp_sync_work, K_NO_WAIT);
         k_event_post(&network_events, L4_UP_EVENT);
+        sync_diag_net_flags();
     } else if (mgmt_event == NET_EVENT_L4_DISCONNECTED) {
         k_work_cancel_delayable(&rs_retry_work);
         k_work_cancel_delayable(&sntp_sync_work);
         k_event_set(&network_events, 0);
+        sync_diag_net_flags();
     }
 }
 
@@ -397,6 +415,7 @@ void start_ap(void) {
 
     LOG_INF("Starting WiFi AP...");
     sta_mode_desired = false;
+    diag_set_net_mode(DIAG_NET_MODE_AP);
     k_work_cancel_delayable(&sta_reconnect_work);
     k_work_cancel_delayable(&rs_retry_work);
     mqtt_stop();
@@ -444,6 +463,7 @@ void start_sta(void) {
     }
 
     sta_mode_desired = true;
+    diag_set_net_mode(DIAG_NET_MODE_STA);
     sta_reconnect_backoff_sec = 1U;
     k_work_cancel_delayable(&sta_reconnect_work);
 

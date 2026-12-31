@@ -3,6 +3,7 @@
 #include <zephyr/mgmt/fota_http.h>
 #include <zephyr/sys/reboot.h>
 
+#include "diag.h"
 #include "mw_watchdog.h"
 #include "ota.h"
 
@@ -25,6 +26,7 @@ static void ota_done_cb(int result, void* user_data) {
             return;
         }
         ota_status = OTA_STATUS_UPLOADED;
+        diag_record_snapshot(DIAG_REBOOT_OTA);
         k_msleep(250);
         sys_reboot(SYS_REBOOT_COLD);
     } else {
