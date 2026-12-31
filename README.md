@@ -235,7 +235,7 @@ window automatically open for 15 minutes.
 
 The opener has two physical buttons and corresponding LEDs:
 * WiFi button (blue). Pressing this launches access point mode.
-* OTA button (gray). Reboots the device.
+* OTA button (gray). Short press reboots the device; long press (3 s) saves a diagnostic dump and reboots.
 
 Diagnostic LED patterns:
 

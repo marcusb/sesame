@@ -240,6 +240,7 @@ target_sources(app PRIVATE
     src/boot_utils.c
     src/diag.c
     src/watchdog_mon.c
+    src/ota_button.c
 )
 
 if(CONFIG_BOOTLOADER_MCUBOOT)

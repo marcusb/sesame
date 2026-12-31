@@ -1,0 +1,4 @@
+tests:
+  ota_button.logic:
+    tags: ota_button
+    harness: ztest

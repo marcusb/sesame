@@ -26,6 +26,7 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_DBG);
 #ifdef CONFIG_BOOTLOADER_MCUBOOT
 #include "ota.h"
 #endif
+#include "ota_button.h"
 #include "pic_uart.h"
 #include "sesame_syslog.h"
 #include "time_util.h"
@@ -136,6 +137,7 @@ int main(void) {
     }
 
 #endif
+    ota_button_init();
     LOG_INF("System ready");
 
 #ifdef CONFIG_CHIP
@@ -151,6 +153,22 @@ int main(void) {
             switch (msg.type) {
                 case CTRL_MSG_WIFI_BUTTON:
                     start_ap();
+                    break;
+                case CTRL_MSG_OTA_BUTTON:
+                    LOG_INF("OTA button short press: rebooting...");
+                    diag_record_snapshot(DIAG_REBOOT_OTA_BTN_SHORT);
+                    k_msleep(250);
+                    sys_reboot(SYS_REBOOT_COLD);
+                    break;
+                case CTRL_MSG_OTA_BUTTON_DUMP:
+                    LOG_WRN(
+                        "OTA button long press: dumping diagnostics and "
+                        "rebooting...");
+                    set_ota_led_pattern(LED_RED, LED_RED, LED_RED, LED_RED);
+                    diag_dump_threads_to_log();
+                    diag_record_snapshot(DIAG_REBOOT_OTA_BTN_LONG);
+                    k_msleep(500);
+                    sys_reboot(SYS_REBOOT_COLD);
                     break;
                 case CTRL_MSG_WIFI_CONFIG:
                     app_config.network_config = msg.msg.network_cfg;
