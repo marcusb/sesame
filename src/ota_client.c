@@ -4,7 +4,6 @@
 #include <zephyr/sys/reboot.h>
 
 #include "diag.h"
-#include "mw_watchdog.h"
 #include "ota.h"
 
 LOG_MODULE_REGISTER(ota_client, LOG_LEVEL_INF);
@@ -13,7 +12,6 @@ static void ota_progress_cb(const struct fota_http_progress* progress,
                             void* user_data) {
     ARG_UNUSED(progress);
     ARG_UNUSED(user_data);
-    feed_watchdog();
 }
 
 static void ota_done_cb(int result, void* user_data) {

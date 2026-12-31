@@ -15,3 +15,6 @@ void network_wait_for_up(void);
 bool network_is_up(void);
 bool network_has_ipv4(void);
 bool network_has_ipv6(void);
+bool network_is_sta_mode(void);
+bool network_is_ap_mode(void);
+bool network_has_ap_clients(void);

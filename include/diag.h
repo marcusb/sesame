@@ -24,6 +24,7 @@ typedef enum {
     DIAG_REBOOT_HTTP_RESTART = 6,
     DIAG_REBOOT_CONFIG_SAVE = 7,
     DIAG_REBOOT_OTA = 8,
+    DIAG_REBOOT_AP_IDLE_TIMEOUT = 9,
 } diag_reboot_reason_t;
 
 typedef enum {

@@ -23,9 +23,6 @@
 
 extern "C" {
 #include "network.h"
-#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
-#include "mw_watchdog.h"
-#endif
 }
 
 LOG_MODULE_REGISTER(matter_task, LOG_LEVEL_INF);
@@ -89,18 +86,12 @@ static struct k_work_delayable sMatterCommWork;
 static void MatterCommissioningWorkHandler(struct k_work* work) {
     // Wait for network to be up (including IPv6 for Matter)
     if (!network_is_up() || !network_has_ipv6()) {
-#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
-        feed_watchdog();
-#endif
         k_work_schedule(&sMatterCommWork, K_MSEC(500));
         return;
     }
     // Wait for IPv4 DHCP if available (up to 10 seconds)
     static int ipv4_wait_count = 0;
     if (!network_has_ipv4() && ipv4_wait_count++ < 20) {
-#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
-        feed_watchdog();
-#endif
         k_work_schedule(&sMatterCommWork, K_MSEC(500));
         return;
     }

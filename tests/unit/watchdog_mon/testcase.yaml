@@ -1,0 +1,4 @@
+tests:
+  watchdog_mon.logic:
+    tags: watchdog_mon
+    harness: ztest

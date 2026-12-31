@@ -29,6 +29,7 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_DBG);
 #include "pic_uart.h"
 #include "sesame_syslog.h"
 #include "time_util.h"
+#include "watchdog_mon.h"
 
 K_MSGQ_DEFINE(ctrl_queue, sizeof(ctrl_msg_t), 8, 4);
 
@@ -83,6 +84,7 @@ int main(void) {
 #if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
     init_watchdog();
 #endif
+    watchdog_mon_init();
 
     LOG_INF("Firmware version: %s", SESAME_VERSION_STR);
     if (load_config() == 0) {
@@ -265,9 +267,8 @@ int main(void) {
             last_diag_update_ms = now_ms;
         }
 
-#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(watchdog0))
-        feed_watchdog();
-#endif
+        watchdog_mon_checkin(WDT_SUBSYS_MAIN);
+        watchdog_mon_tick();
     }
     return 0;
 }

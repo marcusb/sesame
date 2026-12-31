@@ -319,6 +319,7 @@ bool diag_is_abnormal_boot(uint32_t reset_cause, diag_reboot_reason_t reason) {
         case DIAG_REBOOT_OTA_BTN_LONG:
         case DIAG_REBOOT_NET_OFFLINE:
         case DIAG_REBOOT_WDT_SUBSYSTEM:
+        case DIAG_REBOOT_AP_IDLE_TIMEOUT:
             return true;
         default:
             return false;
@@ -388,6 +389,8 @@ const char* diag_reboot_reason_str(diag_reboot_reason_t reason) {
             return "config_save";
         case DIAG_REBOOT_OTA:
             return "ota_update";
+        case DIAG_REBOOT_AP_IDLE_TIMEOUT:
+            return "ap_idle_timeout";
         default:
             return "invalid";
     }

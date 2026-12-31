@@ -239,6 +239,7 @@ target_sources(app PRIVATE
     src/partition.c
     src/boot_utils.c
     src/diag.c
+    src/watchdog_mon.c
 )
 
 if(CONFIG_BOOTLOADER_MCUBOOT)

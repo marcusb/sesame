@@ -100,6 +100,8 @@ static int rs_retry_count;
 
 static struct k_work_delayable sta_reconnect_work;
 static bool sta_mode_desired;
+static bool ap_mode_active;
+static uint32_t ap_client_count;
 static uint32_t sta_reconnect_backoff_sec = 1U;
 
 static int request_sta_connect(struct net_if* iface);
@@ -304,6 +306,14 @@ static void wifi_mgmt_event_handler(struct net_mgmt_event_callback* cb,
                 LOG_INF("DHCPv4 server started");
             }
         }
+    } else if (mgmt_event == NET_EVENT_WIFI_AP_STA_CONNECTED) {
+        ap_client_count++;
+        LOG_INF("AP client connected (active clients: %u)", ap_client_count);
+    } else if (mgmt_event == NET_EVENT_WIFI_AP_STA_DISCONNECTED) {
+        if (ap_client_count > 0U) {
+            ap_client_count--;
+        }
+        LOG_INF("AP client disconnected (active clients: %u)", ap_client_count);
     }
 }
 
@@ -340,10 +350,11 @@ void network_init(void) {
                                  NET_EVENT_DNS_SERVER_ADD);
     net_mgmt_add_event_callback(&dns_mgmt_cb);
 
-    net_mgmt_init_event_callback(&wifi_mgmt_cb, wifi_mgmt_event_handler,
-                                 NET_EVENT_WIFI_CONNECT_RESULT |
-                                     NET_EVENT_WIFI_DISCONNECT_RESULT |
-                                     NET_EVENT_WIFI_AP_ENABLE_RESULT);
+    net_mgmt_init_event_callback(
+        &wifi_mgmt_cb, wifi_mgmt_event_handler,
+        NET_EVENT_WIFI_CONNECT_RESULT | NET_EVENT_WIFI_DISCONNECT_RESULT |
+            NET_EVENT_WIFI_AP_ENABLE_RESULT | NET_EVENT_WIFI_AP_STA_CONNECTED |
+            NET_EVENT_WIFI_AP_STA_DISCONNECTED);
     net_mgmt_add_event_callback(&wifi_mgmt_cb);
 
     net_mgmt_init_event_callback(
@@ -390,6 +401,12 @@ bool network_has_ipv6(void) {
     return (k_event_test(&network_events, IPV6_UP_EVENT) != 0);
 }
 
+bool network_is_sta_mode(void) { return sta_mode_desired; }
+
+bool network_is_ap_mode(void) { return ap_mode_active; }
+
+bool network_has_ap_clients(void) { return ap_client_count > 0U; }
+
 void start_ap(void) {
     struct net_if* iface = net_if_get_default();
     if (!iface) {
@@ -415,6 +432,8 @@ void start_ap(void) {
 
     LOG_INF("Starting WiFi AP...");
     sta_mode_desired = false;
+    ap_mode_active = true;
+    ap_client_count = 0U;
     diag_set_net_mode(DIAG_NET_MODE_AP);
     k_work_cancel_delayable(&sta_reconnect_work);
     k_work_cancel_delayable(&rs_retry_work);
@@ -463,6 +482,8 @@ void start_sta(void) {
     }
 
     sta_mode_desired = true;
+    ap_mode_active = false;
+    ap_client_count = 0U;
     diag_set_net_mode(DIAG_NET_MODE_STA);
     sta_reconnect_backoff_sec = 1U;
     k_work_cancel_delayable(&sta_reconnect_work);
