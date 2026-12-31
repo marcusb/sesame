@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <string.h>
+#include <zephyr/data/json.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/ztest.h>
 
@@ -317,4 +318,272 @@ ZTEST(diag_suite, test_string_formatters) {
 
     diag_format_reset_cause(BIT(4) | BIT(3), buf, sizeof(buf));
     zassert_str_equal(buf, "watchdog|software");
+}
+
+struct parsed_heap {
+    uint32_t free;
+    uint32_t allocated;
+    uint32_t max_allocated;
+};
+
+struct parsed_net_buffers {
+    uint32_t pkt_rx_free;
+    uint32_t pkt_tx_free;
+    uint32_t buf_rx_free;
+    uint32_t buf_tx_free;
+};
+
+struct parsed_wifi {
+    int32_t state;
+    int32_t rssi;
+    uint32_t channel;
+};
+
+struct parsed_network {
+    const char* mode;
+    bool l4_up;
+    bool ipv4_up;
+    bool ipv6_up;
+    struct parsed_wifi wifi;
+};
+
+struct parsed_watchdog {
+    uint32_t heartbeat_mask;
+    uint32_t expected_mask;
+    bool healthy;
+    bool net_watch_active;
+};
+
+struct parsed_thread {
+    const char* name;
+    const char* state;
+    int32_t prio;
+    uint32_t stack_size;
+    uint32_t stack_unused;
+};
+
+struct parsed_prev_boot {
+    int64_t uptime_ms;
+    const char* reset_cause;
+    const char* reboot_reason;
+    const char* net_mode;
+    bool l4_up;
+    const char* log_tail;
+};
+
+struct parsed_diag_no_prev {
+    const char* version;
+    int64_t uptime_ms;
+    const char* reset_cause;
+    uint32_t reset_cause_raw;
+    struct parsed_heap heap;
+    struct parsed_net_buffers net_buffers;
+    struct parsed_network network;
+    struct parsed_watchdog watchdog;
+    struct parsed_thread threads[4];
+    size_t thread_count;
+};
+
+struct parsed_diag_with_prev {
+    const char* version;
+    struct parsed_prev_boot previous_boot;
+};
+
+static const struct json_obj_descr parsed_heap_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_heap, free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_heap, allocated, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_heap, max_allocated, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr parsed_net_buf_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_net_buffers, pkt_rx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_net_buffers, pkt_tx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_net_buffers, buf_rx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_net_buffers, buf_tx_free, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr parsed_wifi_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_wifi, state, JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_wifi, rssi, JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_wifi, channel, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr parsed_network_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_network, mode, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_network, l4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct parsed_network, ipv4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct parsed_network, ipv6_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_network, wifi, parsed_wifi_descr),
+};
+
+static const struct json_obj_descr parsed_wdt_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_watchdog, heartbeat_mask, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_watchdog, expected_mask, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_watchdog, healthy, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct parsed_watchdog, net_watch_active,
+                        JSON_TOK_TRUE),
+};
+
+static const struct json_obj_descr parsed_thread_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_thread, name, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_thread, state, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_thread, prio, JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_thread, stack_size, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct parsed_thread, stack_unused, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr parsed_prev_boot_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_prev_boot, uptime_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct parsed_prev_boot, reset_cause, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_prev_boot, reboot_reason,
+                        JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_prev_boot, net_mode, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_prev_boot, l4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct parsed_prev_boot, log_tail, JSON_TOK_STRING),
+};
+
+static const struct json_obj_descr parsed_diag_no_prev_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_diag_no_prev, version, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_diag_no_prev, uptime_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct parsed_diag_no_prev, reset_cause,
+                        JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct parsed_diag_no_prev, reset_cause_raw,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, heap, parsed_heap_descr),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, net_buffers,
+                          parsed_net_buf_descr),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, network,
+                          parsed_network_descr),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, watchdog,
+                          parsed_wdt_descr),
+    JSON_OBJ_DESCR_OBJ_ARRAY(struct parsed_diag_no_prev, threads, 4,
+                             thread_count, parsed_thread_descr,
+                             ARRAY_SIZE(parsed_thread_descr)),
+};
+
+static const struct json_obj_descr parsed_diag_with_prev_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct parsed_diag_with_prev, version, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_diag_with_prev, previous_boot,
+                          parsed_prev_boot_descr),
+};
+
+ZTEST(diag_suite, test_format_json_with_and_without_prev_boot) {
+    struct diag_report_input in;
+    memset(&in, 0, sizeof(in));
+    in.version = "0.3.0+test";
+    in.live.uptime_ms = 54321;
+    in.live.reset_cause = BIT(0);
+    in.live.net_mode = DIAG_NET_MODE_STA;
+    in.live.l4_up = 1;
+    in.live.ipv6_up = 1;
+    in.live.heap_free = 40000;
+    in.live.heap_allocated = 12000;
+    in.live.heap_max_allocated = 18000;
+    in.live.net_pkt_rx_free = 30;
+    in.live.net_pkt_tx_free = 31;
+    in.live.net_buf_rx_free = 120;
+    in.live.net_buf_tx_free = 125;
+    in.wdt_heartbeat_mask = 3;
+    in.wdt_expected_mask = 3;
+    in.wdt_healthy = true;
+    in.net_watch_active = true;
+    in.offline_ms = 0;
+    in.wifi.valid = true;
+    in.wifi.state = 4;
+    in.wifi.rssi = -52;
+    in.wifi.channel = 11;
+
+    struct diag_thread_info threads[2];
+    memset(threads, 0, sizeof(threads));
+    strcpy(threads[0].name, "main");
+    strcpy(threads[0].state, "pending");
+    threads[0].priority = 0;
+    threads[0].stack_size = 8192;
+    threads[0].stack_unused = 5000;
+    strcpy(threads[1].name, "sysworkq");
+    strcpy(threads[1].state, "pending");
+    threads[1].priority = -1;
+    threads[1].stack_size = 4096;
+    threads[1].stack_unused = 2500;
+    in.threads = threads;
+    in.thread_count = 2;
+
+    char json[2048];
+    size_t len = diag_format_json(json, sizeof(json), &in);
+    zassert_true(len > 0 && len < sizeof(json));
+
+    /* Parse encoded JSON with Zephyr's JSON parser */
+    struct parsed_diag_no_prev parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    int ret = json_obj_parse(json, len, parsed_diag_no_prev_descr,
+                             ARRAY_SIZE(parsed_diag_no_prev_descr), &parsed);
+    zassert_true(ret >= 0, "json_obj_parse failed: %d", ret);
+    zassert_str_equal(parsed.version, "0.3.0+test");
+    zassert_equal(parsed.uptime_ms, 54321);
+    zassert_str_equal(parsed.reset_cause, "por");
+    zassert_equal(parsed.reset_cause_raw, BIT(0));
+    zassert_equal(parsed.heap.free, 40000);
+    zassert_equal(parsed.heap.allocated, 12000);
+    zassert_equal(parsed.heap.max_allocated, 18000);
+    zassert_equal(parsed.net_buffers.pkt_rx_free, 30);
+    zassert_equal(parsed.net_buffers.pkt_tx_free, 31);
+    zassert_equal(parsed.net_buffers.buf_rx_free, 120);
+    zassert_equal(parsed.net_buffers.buf_tx_free, 125);
+    zassert_str_equal(parsed.network.mode, "sta");
+    zassert_true(parsed.network.l4_up);
+    zassert_false(parsed.network.ipv4_up);
+    zassert_true(parsed.network.ipv6_up);
+    zassert_equal(parsed.network.wifi.state, 4);
+    zassert_equal(parsed.network.wifi.rssi, -52);
+    zassert_equal(parsed.network.wifi.channel, 11);
+    zassert_equal(parsed.watchdog.heartbeat_mask, 3);
+    zassert_equal(parsed.watchdog.expected_mask, 3);
+    zassert_true(parsed.watchdog.healthy);
+    zassert_true(parsed.watchdog.net_watch_active);
+    zassert_equal(parsed.thread_count, 2);
+    zassert_str_equal(parsed.threads[0].name, "main");
+    zassert_str_equal(parsed.threads[0].state, "pending");
+    zassert_equal(parsed.threads[0].prio, 0);
+    zassert_equal(parsed.threads[0].stack_size, 8192);
+    zassert_equal(parsed.threads[0].stack_unused, 5000);
+    zassert_str_equal(parsed.threads[1].name, "sysworkq");
+    zassert_equal(parsed.threads[1].prio, -1);
+
+    /* Verify previous_boot is omitted when absent */
+    len = diag_format_json(json, sizeof(json), &in);
+    struct parsed_diag_with_prev absent_prev;
+    memset(&absent_prev, 0, sizeof(absent_prev));
+    ret = json_obj_parse(json, len, parsed_diag_with_prev_descr,
+                         ARRAY_SIZE(parsed_diag_with_prev_descr), &absent_prev);
+    zassert_true(ret >= 0, "json_obj_parse without prev_boot failed: %d", ret);
+    zassert_equal(ret & BIT(1), 0,
+                  "previous_boot must be omitted when has_prev_boot is false");
+
+    /* Now include a previous_boot record with quotes/newlines/control chars */
+    in.has_prev_boot = true;
+    in.prev_boot.uptime_ms = 90000;
+    in.prev_boot.reset_cause = BIT(4);
+    in.prev_boot.reboot_reason = DIAG_REBOOT_OTA_BTN_LONG;
+    in.prev_boot.net_mode = DIAG_NET_MODE_STA;
+    in.prev_boot.l4_up = 1;
+    strcpy(in.prev_boot.log_tail, "err \"wifi\"\nline2\x01\n");
+    in.prev_boot.log_tail_len = (uint16_t)strlen(in.prev_boot.log_tail);
+
+    len = diag_format_json(json, sizeof(json), &in);
+    zassert_true(len > 0 && len < sizeof(json));
+
+    struct parsed_diag_with_prev parsed_prev;
+    memset(&parsed_prev, 0, sizeof(parsed_prev));
+    ret = json_obj_parse(json, len, parsed_diag_with_prev_descr,
+                         ARRAY_SIZE(parsed_diag_with_prev_descr), &parsed_prev);
+    zassert_true(ret >= 0, "json_obj_parse with prev_boot failed: %d", ret);
+    zassert_equal(parsed_prev.previous_boot.uptime_ms, 90000);
+    zassert_str_equal(parsed_prev.previous_boot.reset_cause, "watchdog");
+    zassert_str_equal(parsed_prev.previous_boot.reboot_reason,
+                      "ota_button_long_dump");
+    zassert_str_equal(parsed_prev.previous_boot.net_mode, "sta");
+    zassert_true(parsed_prev.previous_boot.l4_up);
+    /* Control char 0x01 was sanitized to space; quotes/newlines preserved */
+    zassert_str_equal(parsed_prev.previous_boot.log_tail,
+                      "err \\\"wifi\\\"\\nline2 \\n");
 }

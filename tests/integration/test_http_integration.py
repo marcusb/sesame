@@ -19,6 +19,50 @@ def test_http_version(zephyr_app):
     assert data["confirmed"] is False
 
 
+def test_http_diag(zephyr_app):
+    """
+    Verifies that GET /diag returns valid JSON diagnostics including heap,
+    network buffer pools, network state, watchdog status, thread list, and
+    previous_boot field.
+    """
+    req = urllib.request.Request("http://127.0.0.1:8080/diag")
+    with urllib.request.urlopen(req, timeout=5) as response:
+        assert response.status == 200
+        assert "application/json" in response.headers.get("Content-Type", "")
+        data = json.loads(response.read().decode("utf-8"))
+
+    assert isinstance(data["version"], str) and len(data["version"]) > 0
+    assert isinstance(data["uptime_ms"], int) and data["uptime_ms"] >= 0
+    assert "reset_cause" in data and "reset_cause_raw" in data
+
+    assert "heap" in data
+    assert data["heap"]["free"] > 0
+
+    assert "net_buffers" in data
+    assert data["net_buffers"]["pkt_rx_free"] > 0
+    assert data["net_buffers"]["buf_rx_free"] > 0
+
+    assert "network" in data
+    assert data["network"]["l4_up"] is True
+    assert data["network"]["ipv4_up"] is True
+    assert data["network"]["ipv6_up"] is True
+
+    assert "watchdog" in data
+    assert data["watchdog"]["healthy"] is True
+    assert data["watchdog"]["heartbeat_mask"] == data["watchdog"]["expected_mask"]
+
+    assert "threads" in data
+    assert isinstance(data["threads"], list) and len(data["threads"]) > 0
+    thread_names = [t["name"] for t in data["threads"]]
+    assert "main" in thread_names
+    for t in data["threads"]:
+        assert "state" in t and "prio" in t
+        assert t["stack_size"] > 0
+
+    if "previous_boot" in data:
+        assert isinstance(data["previous_boot"], dict)
+
+
 def test_http_logs(zephyr_app):
     """
     Verifies that the /logs HTTP endpoint returns text/plain log buffer snapshot,

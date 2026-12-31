@@ -7,6 +7,11 @@
 #include <zephyr/net/http/server.h>
 #include <zephyr/net/http/service.h>
 #include <zephyr/net/http/status.h>
+#include <zephyr/net/net_if.h>
+#include <zephyr/net/net_mgmt.h>
+#ifdef CONFIG_WIFI
+#include <zephyr/net/wifi_mgmt.h>
+#endif
 #include <zephyr/sys/clock.h>
 
 #include "app_config.pb.h"
@@ -25,6 +30,7 @@
 #include "mcuboot_updater.h"
 #include "pic_uart.h"
 #include "pic_updater.h"
+#include "watchdog_mon.h"
 #include "ws_logs.h"
 
 LOG_MODULE_REGISTER(httpd, LOG_LEVEL_DBG);
@@ -184,6 +190,66 @@ static int version_handler(struct http_client_ctx* client,
         res->headers = headers;
         res->header_count = 1;
         res->body = (const uint8_t*)buf;
+        res->body_len = len;
+        res->final_chunk = true;
+    }
+    return 0;
+}
+
+static int diag_handler(struct http_client_ctx* client,
+                        enum http_transaction_status status,
+                        const struct http_request_ctx* req,
+                        struct http_response_ctx* res, void* user_data) {
+    if (status == HTTP_SERVER_REQUEST_DATA_FINAL) {
+        diag_record_http_activity();
+
+        static char s_diag_json_buf[4096];
+        static struct diag_thread_info s_diag_threads[DIAG_MAX_THREADS];
+        static struct diag_report_input s_diag_in;
+
+        memset(&s_diag_in, 0, sizeof(s_diag_in));
+        s_diag_in.version = SESAME_VERSION_STR;
+        diag_get_live_snapshot(&s_diag_in.live);
+        s_diag_in.has_prev_boot = diag_get_prev_boot(&s_diag_in.prev_boot);
+
+        struct watchdog_mon_status wdt_st;
+        watchdog_mon_get_status(&wdt_st);
+        s_diag_in.wdt_heartbeat_mask = wdt_st.heartbeat_mask;
+        s_diag_in.wdt_expected_mask = wdt_st.expected_mask;
+        s_diag_in.wdt_healthy = wdt_st.healthy;
+        s_diag_in.net_watch_active = wdt_st.net_watch_active;
+        s_diag_in.offline_ms = wdt_st.offline_ms;
+        s_diag_in.ap_watch_active = wdt_st.ap_watch_active;
+        s_diag_in.ap_idle_ms = wdt_st.ap_idle_ms;
+
+#if defined(CONFIG_WIFI) && !defined(CONFIG_BOARD_NATIVE_SIM)
+        struct net_if* iface = net_if_get_default();
+        if (iface != NULL) {
+            struct wifi_iface_status wifi_st;
+            memset(&wifi_st, 0, sizeof(wifi_st));
+            if (net_mgmt(NET_REQUEST_WIFI_IFACE_STATUS, iface, &wifi_st,
+                         sizeof(wifi_st)) == 0) {
+                s_diag_in.wifi.valid = true;
+                s_diag_in.wifi.state = (int32_t)wifi_st.state;
+                s_diag_in.wifi.rssi = wifi_st.rssi;
+                s_diag_in.wifi.channel = wifi_st.channel;
+            }
+        }
+#endif
+
+        s_diag_in.threads = s_diag_threads;
+        s_diag_in.thread_count =
+            diag_collect_threads(s_diag_threads, ARRAY_SIZE(s_diag_threads));
+
+        size_t len = diag_format_json(s_diag_json_buf, sizeof(s_diag_json_buf),
+                                      &s_diag_in);
+
+        static const struct http_header headers[] = {
+            {.name = "Content-Type", .value = "application/json"}};
+        res->status = HTTP_200_OK;
+        res->headers = headers;
+        res->header_count = 1;
+        res->body = (const uint8_t*)s_diag_json_buf;
         res->body_len = len;
         res->final_chunk = true;
     }
@@ -673,6 +739,13 @@ static struct http_resource_detail_dynamic version_detail = {
     .user_data = NULL,
 };
 
+static struct http_resource_detail_dynamic diag_detail = {
+    .common = {.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+               .bitmask_of_supported_http_methods = BIT(HTTP_GET)},
+    .cb = diag_handler,
+    .user_data = NULL,
+};
+
 static struct http_resource_detail_dynamic restart_resource_detail = {
     .common =
         {
@@ -891,6 +964,7 @@ HTTP_RESOURCE_DEFINE(picupdate_resource, httpd_service, "/picupdate",
 HTTP_RESOURCE_DEFINE(time_resource, httpd_service, "/time", &time_detail);
 HTTP_RESOURCE_DEFINE(version_resource, httpd_service, "/version",
                      &version_detail);
+HTTP_RESOURCE_DEFINE(diag_resource, httpd_service, "/diag", &diag_detail);
 HTTP_RESOURCE_DEFINE(logs_resource, httpd_service, "/logs", &logs_detail);
 HTTP_RESOURCE_DEFINE(logs_html_resource, httpd_service, "/logs.html",
                      &logs_page_detail);

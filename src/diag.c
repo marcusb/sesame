@@ -1,9 +1,11 @@
 #include "diag.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <zephyr/data/json.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
@@ -739,5 +741,457 @@ void diag_reset_state_for_test(void) {
     s_reset_cause = 0U;
 #if !defined(DIAG_USE_RETAINED_MEM) && !defined(CONFIG_SOC_88MW320)
     memset(s_fallback_retained, 0, sizeof(s_fallback_retained));
+#endif
+}
+
+/* --- JSON formatting & thread inspection --- */
+
+struct diag_heap_json {
+    uint32_t free;
+    uint32_t allocated;
+    uint32_t max_allocated;
+};
+
+struct diag_net_buf_json {
+    uint16_t pkt_rx_free;
+    uint16_t pkt_tx_free;
+    uint16_t buf_rx_free;
+    uint16_t buf_tx_free;
+    uint16_t buf_rx_max_used;
+    uint16_t buf_tx_max_used;
+};
+
+struct diag_wifi_json {
+    int32_t state;
+    int8_t rssi;
+    uint8_t channel;
+};
+
+struct diag_network_json {
+    const char* mode;
+    bool l4_up;
+    bool ipv4_up;
+    bool ipv6_up;
+    uint32_t disconnect_count;
+    uint32_t reconnect_attempts;
+    uint32_t sta_backoff_sec;
+    int32_t last_disconnect_status;
+    const char* last_net_event;
+    int64_t last_http_ms;
+    struct diag_wifi_json wifi;
+};
+
+struct diag_wdt_json {
+    uint32_t heartbeat_mask;
+    uint32_t expected_mask;
+    bool healthy;
+    bool net_watch_active;
+    int64_t offline_ms;
+    bool ap_watch_active;
+    int64_t ap_idle_ms;
+};
+
+struct diag_prev_boot_json {
+    int64_t uptime_ms;
+    const char* reset_cause;
+    uint32_t reset_cause_raw;
+    const char* reboot_reason;
+    const char* net_mode;
+    bool l4_up;
+    bool ipv4_up;
+    bool ipv6_up;
+    uint32_t disconnect_count;
+    uint32_t reconnect_attempts;
+    uint32_t sta_backoff_sec;
+    int32_t last_disconnect_status;
+    int64_t last_http_ms;
+    uint32_t wdt_heartbeat_mask;
+    uint32_t wdt_expected_mask;
+    uint32_t heap_free;
+    uint32_t heap_allocated;
+    uint16_t net_pkt_rx_free;
+    uint16_t net_pkt_tx_free;
+    uint16_t net_buf_rx_free;
+    uint16_t net_buf_tx_free;
+    const char* log_tail;
+};
+
+struct diag_root_json {
+    const char* version;
+    int64_t uptime_ms;
+    const char* reset_cause;
+    uint32_t reset_cause_raw;
+    struct diag_heap_json heap;
+    struct diag_net_buf_json net_buffers;
+    struct diag_network_json network;
+    struct diag_wdt_json watchdog;
+    struct diag_thread_info threads[DIAG_MAX_THREADS];
+    size_t thread_count;
+    struct diag_prev_boot_json previous_boot;
+};
+
+static const struct json_obj_descr diag_heap_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_heap_json, free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_heap_json, allocated, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_heap_json, max_allocated, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr diag_net_buf_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_net_buf_json, pkt_rx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_net_buf_json, pkt_tx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_net_buf_json, buf_rx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_net_buf_json, buf_tx_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_net_buf_json, buf_rx_max_used,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_net_buf_json, buf_tx_max_used,
+                        JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr diag_wifi_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_wifi_json, state, JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct diag_wifi_json, rssi, JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct diag_wifi_json, channel, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr diag_network_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, mode, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, l4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, ipv4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, ipv6_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, disconnect_count,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, reconnect_attempts,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, sta_backoff_sec,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, last_disconnect_status,
+                        JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, last_net_event,
+                        JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, last_http_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_OBJECT(struct diag_network_json, wifi, diag_wifi_json_descr),
+};
+
+static const struct json_obj_descr diag_network_no_wifi_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, mode, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, l4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, ipv4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, ipv6_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, disconnect_count,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, reconnect_attempts,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, sta_backoff_sec,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, last_disconnect_status,
+                        JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, last_net_event,
+                        JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_network_json, last_http_ms, JSON_TOK_INT64),
+};
+
+static const struct json_obj_descr diag_wdt_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, heartbeat_mask, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, expected_mask, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, healthy, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, net_watch_active, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, offline_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, ap_watch_active, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_wdt_json, ap_idle_ms, JSON_TOK_INT64),
+};
+
+static const struct json_obj_descr diag_thread_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_thread_info, name, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct diag_thread_info, state, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct diag_thread_info, "prio", priority,
+                              JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct diag_thread_info, stack_size, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_thread_info, stack_unused, JSON_TOK_UINT),
+};
+
+static const struct json_obj_descr diag_prev_boot_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, uptime_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, reset_cause,
+                        JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, reset_cause_raw,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, reboot_reason,
+                        JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_mode, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, l4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, ipv4_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, ipv6_up, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, disconnect_count,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, reconnect_attempts,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, sta_backoff_sec,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, last_disconnect_status,
+                        JSON_TOK_INT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, last_http_ms,
+                        JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, wdt_heartbeat_mask,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, wdt_expected_mask,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, heap_free, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, heap_allocated,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_pkt_rx_free,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_pkt_tx_free,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_buf_rx_free,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_buf_tx_free,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, log_tail, JSON_TOK_STRING),
+};
+
+static const struct json_obj_descr diag_root_wifi_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, version, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, uptime_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause_raw, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, heap, diag_heap_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, net_buffers,
+                          diag_net_buf_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, network,
+                          diag_network_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, watchdog, diag_wdt_json_descr),
+    JSON_OBJ_DESCR_OBJ_ARRAY(struct diag_root_json, threads, DIAG_MAX_THREADS,
+                             thread_count, diag_thread_json_descr,
+                             ARRAY_SIZE(diag_thread_json_descr)),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, previous_boot,
+                          diag_prev_boot_json_descr),
+};
+
+static const struct json_obj_descr diag_root_no_wifi_json_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, version, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, uptime_ms, JSON_TOK_INT64),
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause_raw, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, heap, diag_heap_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, net_buffers,
+                          diag_net_buf_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, network,
+                          diag_network_no_wifi_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, watchdog, diag_wdt_json_descr),
+    JSON_OBJ_DESCR_OBJ_ARRAY(struct diag_root_json, threads, DIAG_MAX_THREADS,
+                             thread_count, diag_thread_json_descr,
+                             ARRAY_SIZE(diag_thread_json_descr)),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, previous_boot,
+                          diag_prev_boot_json_descr),
+};
+
+static void sanitize_control_chars(char* dst, size_t dst_cap, const char* src,
+                                   size_t src_len) {
+    if (dst_cap == 0U) {
+        return;
+    }
+    size_t n = MIN(src_len, dst_cap - 1U);
+    for (size_t i = 0U; i < n; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if ((c < 0x20U && c != '\n' && c != '\r' && c != '\t') || c == 0x7FU) {
+            dst[i] = ' ';
+        } else {
+            dst[i] = (char)c;
+        }
+    }
+    dst[n] = '\0';
+}
+
+size_t diag_format_json(char* buf, size_t buf_size,
+                        const struct diag_report_input* in) {
+    if (buf == NULL || buf_size < 2U || in == NULL) {
+        return 0U;
+    }
+
+    static struct diag_root_json root;
+    static char prev_log_tail_buf[DIAG_LOG_TAIL_SIZE];
+    char cause_str[64];
+    char prev_cause_str[64];
+    char net_evt_str[20];
+
+    ensure_lock_init();
+    k_mutex_lock(&s_diag_lock, K_FOREVER);
+
+    memset(&root, 0, sizeof(root));
+    diag_format_reset_cause(in->live.reset_cause, cause_str, sizeof(cause_str));
+    snprintf(net_evt_str, sizeof(net_evt_str), "0x%" PRIx64,
+             in->live.last_net_event);
+
+    root.version = (in->version != NULL) ? in->version : "unknown";
+    root.uptime_ms = in->live.uptime_ms;
+    root.reset_cause = cause_str;
+    root.reset_cause_raw = in->live.reset_cause;
+
+    root.heap.free = in->live.heap_free;
+    root.heap.allocated = in->live.heap_allocated;
+    root.heap.max_allocated = in->live.heap_max_allocated;
+
+    root.net_buffers.pkt_rx_free = in->live.net_pkt_rx_free;
+    root.net_buffers.pkt_tx_free = in->live.net_pkt_tx_free;
+    root.net_buffers.buf_rx_free = in->live.net_buf_rx_free;
+    root.net_buffers.buf_tx_free = in->live.net_buf_tx_free;
+    root.net_buffers.buf_rx_max_used = in->live.net_buf_rx_max_used;
+    root.net_buffers.buf_tx_max_used = in->live.net_buf_tx_max_used;
+
+    root.network.mode = diag_net_mode_str((diag_net_mode_t)in->live.net_mode);
+    root.network.l4_up = in->live.l4_up != 0U;
+    root.network.ipv4_up = in->live.ipv4_up != 0U;
+    root.network.ipv6_up = in->live.ipv6_up != 0U;
+    root.network.disconnect_count = in->live.disconnect_count;
+    root.network.reconnect_attempts = in->live.reconnect_attempts;
+    root.network.sta_backoff_sec = in->live.sta_backoff_sec;
+    root.network.last_disconnect_status = in->live.last_disconnect_status;
+    root.network.last_net_event = net_evt_str;
+    root.network.last_http_ms = in->live.last_http_ms;
+
+    if (in->wifi.valid) {
+        root.network.wifi.state = in->wifi.state;
+        root.network.wifi.rssi = in->wifi.rssi;
+        root.network.wifi.channel = in->wifi.channel;
+    }
+
+    root.watchdog.heartbeat_mask = in->wdt_heartbeat_mask;
+    root.watchdog.expected_mask = in->wdt_expected_mask;
+    root.watchdog.healthy = in->wdt_healthy;
+    root.watchdog.net_watch_active = in->net_watch_active;
+    root.watchdog.offline_ms = in->offline_ms;
+    root.watchdog.ap_watch_active = in->ap_watch_active;
+    root.watchdog.ap_idle_ms = in->ap_idle_ms;
+
+    if (in->threads != NULL && in->thread_count > 0U) {
+        size_t n = MIN(in->thread_count, (size_t)DIAG_MAX_THREADS);
+        memcpy(root.threads, in->threads, n * sizeof(struct diag_thread_info));
+        root.thread_count = n;
+    }
+
+    if (in->has_prev_boot) {
+        const struct diag_record* p = &in->prev_boot;
+        diag_format_reset_cause(p->reset_cause, prev_cause_str,
+                                sizeof(prev_cause_str));
+        size_t tlen = (p->log_tail_len < DIAG_LOG_TAIL_SIZE)
+                          ? p->log_tail_len
+                          : (DIAG_LOG_TAIL_SIZE - 1U);
+        sanitize_control_chars(prev_log_tail_buf, sizeof(prev_log_tail_buf),
+                               p->log_tail, tlen);
+
+        root.previous_boot.uptime_ms = p->uptime_ms;
+        root.previous_boot.reset_cause = prev_cause_str;
+        root.previous_boot.reset_cause_raw = p->reset_cause;
+        root.previous_boot.reboot_reason =
+            diag_reboot_reason_str((diag_reboot_reason_t)p->reboot_reason);
+        root.previous_boot.net_mode =
+            diag_net_mode_str((diag_net_mode_t)p->net_mode);
+        root.previous_boot.l4_up = p->l4_up != 0U;
+        root.previous_boot.ipv4_up = p->ipv4_up != 0U;
+        root.previous_boot.ipv6_up = p->ipv6_up != 0U;
+        root.previous_boot.disconnect_count = p->disconnect_count;
+        root.previous_boot.reconnect_attempts = p->reconnect_attempts;
+        root.previous_boot.sta_backoff_sec = p->sta_backoff_sec;
+        root.previous_boot.last_disconnect_status = p->last_disconnect_status;
+        root.previous_boot.last_http_ms = p->last_http_ms;
+        root.previous_boot.wdt_heartbeat_mask = p->wdt_heartbeat_mask;
+        root.previous_boot.wdt_expected_mask = p->wdt_expected_mask;
+        root.previous_boot.heap_free = p->heap_free;
+        root.previous_boot.heap_allocated = p->heap_allocated;
+        root.previous_boot.net_pkt_rx_free = p->net_pkt_rx_free;
+        root.previous_boot.net_pkt_tx_free = p->net_pkt_tx_free;
+        root.previous_boot.net_buf_rx_free = p->net_buf_rx_free;
+        root.previous_boot.net_buf_tx_free = p->net_buf_tx_free;
+        root.previous_boot.log_tail = prev_log_tail_buf;
+    }
+
+    const struct json_obj_descr* descr = in->wifi.valid
+                                             ? diag_root_wifi_json_descr
+                                             : diag_root_no_wifi_json_descr;
+    size_t descr_len = ARRAY_SIZE(diag_root_wifi_json_descr);
+    if (!in->has_prev_boot) {
+        descr_len -= 1U;
+    }
+
+    int rc = json_obj_encode_buf(descr, descr_len, &root, buf, buf_size - 1U);
+    k_mutex_unlock(&s_diag_lock);
+
+    if (rc != 0) {
+        LOG_ERR("Failed to encode diag JSON: %d", rc);
+        int n = snprintf(buf, buf_size, "{\"error\":\"encode_failed\"}\n");
+        return (n > 0 && (size_t)n < buf_size) ? (size_t)n : 0U;
+    }
+
+    size_t len = strlen(buf);
+    if (len + 1U < buf_size) {
+        buf[len++] = '\n';
+        buf[len] = '\0';
+    }
+    return len;
+}
+
+#if defined(CONFIG_THREAD_MONITOR)
+struct thread_collect_ctx {
+    struct diag_thread_info* out;
+    size_t max_threads;
+    size_t count;
+};
+
+static void thread_collect_cb(const struct k_thread* thread, void* user_data) {
+    struct thread_collect_ctx* ctx = (struct thread_collect_ctx*)user_data;
+    if (ctx->count >= ctx->max_threads) {
+        return;
+    }
+
+    struct diag_thread_info* info = &ctx->out[ctx->count++];
+    memset(info, 0, sizeof(*info));
+
+    const char* name = k_thread_name_get((k_tid_t)thread);
+    if (name != NULL && name[0] != '\0') {
+        strncpy(info->name, name, sizeof(info->name) - 1U);
+    } else {
+        snprintf(info->name, sizeof(info->name), "0x%p", (const void*)thread);
+    }
+
+    (void)k_thread_state_str((k_tid_t)thread, info->state, sizeof(info->state));
+    info->priority = k_thread_priority_get((k_tid_t)thread);
+
+#if defined(CONFIG_THREAD_STACK_INFO)
+    info->stack_size = thread->stack_info.size;
+    size_t unused = 0U;
+    if (k_thread_stack_space_get(thread, &unused) == 0) {
+        info->stack_unused = unused;
+    }
+#endif
+}
+#endif
+
+size_t diag_collect_threads(struct diag_thread_info* out, size_t max_threads) {
+    if (out == NULL || max_threads == 0U) {
+        return 0U;
+    }
+#if defined(CONFIG_THREAD_MONITOR)
+    struct thread_collect_ctx ctx = {
+        .out = out,
+        .max_threads = max_threads,
+        .count = 0U,
+    };
+    k_thread_foreach_unlocked(thread_collect_cb, &ctx);
+    return ctx.count;
+#else
+    return 0U;
+#endif
+}
+
+void diag_dump_threads_to_log(void) {
+#if defined(CONFIG_THREAD_MONITOR)
+    struct diag_thread_info threads[24];
+    size_t count = diag_collect_threads(threads, ARRAY_SIZE(threads));
+    LOG_INF("--- Thread dump (%zu threads) ---", count);
+    for (size_t i = 0U; i < count; i++) {
+        LOG_INF("  %-18s state=%-10s prio=%3d stack=%zu/%zu free",
+                threads[i].name, threads[i].state, threads[i].priority,
+                threads[i].stack_unused, threads[i].stack_size);
+    }
 #endif
 }

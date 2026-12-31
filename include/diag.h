@@ -13,6 +13,7 @@ extern "C" {
 #define DIAG_RETAINED_OFFSET 0x100U
 #define DIAG_RETAINED_MAX_SIZE 768U
 #define DIAG_LOG_TAIL_SIZE 512U
+#define DIAG_MAX_THREADS 24U
 
 typedef enum {
     DIAG_REBOOT_NONE = 0,
@@ -109,6 +110,38 @@ bool diag_get_prev_boot(struct diag_record* out);
 void diag_get_live_snapshot(struct diag_record* out);
 uint32_t diag_get_reset_cause(void);
 
+struct diag_wifi_info {
+    bool valid;
+    int32_t state;
+    int8_t rssi;
+    uint8_t channel;
+};
+
+struct diag_thread_info {
+    char name[24];
+    char state[16];
+    int priority;
+    size_t stack_size;
+    size_t stack_unused;
+};
+
+struct diag_report_input {
+    const char* version;
+    struct diag_record live;
+    bool has_prev_boot;
+    struct diag_record prev_boot;
+    uint32_t wdt_heartbeat_mask;
+    uint32_t wdt_expected_mask;
+    bool wdt_healthy;
+    bool net_watch_active;
+    int64_t offline_ms;
+    bool ap_watch_active;
+    int64_t ap_idle_ms;
+    struct diag_wifi_info wifi;
+    const struct diag_thread_info* threads;
+    size_t thread_count;
+};
+
 /* Pure helpers (also used by unit tests and HTTP formatting). */
 uint32_t diag_record_compute_crc(const struct diag_record* rec);
 void diag_record_finalize(struct diag_record* rec);
@@ -119,6 +152,10 @@ size_t diag_copy_tail_from_chunks(char* dst, size_t dst_cap, const char* chunk1,
 const char* diag_reboot_reason_str(diag_reboot_reason_t reason);
 const char* diag_net_mode_str(diag_net_mode_t mode);
 void diag_format_reset_cause(uint32_t cause, char* buf, size_t buf_size);
+size_t diag_format_json(char* buf, size_t buf_size,
+                        const struct diag_report_input* in);
+size_t diag_collect_threads(struct diag_thread_info* out, size_t max_threads);
+void diag_dump_threads_to_log(void);
 
 /* Test hook to inject storage/clock/hwinfo backends (pass NULL to restore
  * defaults). */
