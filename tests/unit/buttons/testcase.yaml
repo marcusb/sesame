@@ -1,0 +1,4 @@
+tests:
+  buttons.logic:
+    tags: buttons
+    harness: ztest

@@ -222,7 +222,7 @@ void watchdog_mon_tick(void) {
         LOG_ERR(
             "Watchdog subsystem hang detected (healthy=0x%x expected=0x%x); "
             "halting WDT feed",
-            healthy_mask, WDT_SUBSYS_REQUIRED_MASK);
+            (unsigned int)healthy_mask, (unsigned int)WDT_SUBSYS_REQUIRED_MASK);
         do_on_subsys_hang(healthy_mask, WDT_SUBSYS_REQUIRED_MASK);
     }
 

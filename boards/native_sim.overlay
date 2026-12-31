@@ -6,8 +6,8 @@
 		pic-sbl = &pic_sbl;
 	};
 
-	buttons {
-		compatible = "gpio-keys";
+	pic_gpios {
+		compatible = "gpio-leds";
 		pic_rst: pic_rst {
 			gpios = <&gpio0 1 GPIO_ACTIVE_HIGH>;
 			label = "PIC Reset";

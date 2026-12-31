@@ -1,0 +1,11 @@
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+/ {
+	longpress: longpress {
+		compatible = "zephyr,input-longpress";
+		input-codes = <INPUT_KEY_POWER>;
+		short-codes = <INPUT_KEY_F1>;
+		long-codes = <INPUT_KEY_F2>;
+		long-delay-ms = <200>;
+	};
+};

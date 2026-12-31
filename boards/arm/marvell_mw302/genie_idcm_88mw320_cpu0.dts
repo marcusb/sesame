@@ -1,6 +1,7 @@
 /dts-v1/;
 #include "marvell_mw302_88mw320_cpu0.dts"
 #include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
 	model = "Genie Integrated Door Control Module Board 39732R.S";
@@ -47,18 +48,35 @@
 		};
 	};
 
-	buttons {
+	buttons: buttons {
 		compatible = "gpio-keys";
+		debounce-interval-ms = <50>;
+		zephyr,suspend-action = "none";
 
 		sw_wifi: sw_wifi {
 			label = "WiFi Button";
-			gpios = <&gpio0 22 1>;
+			gpios = <&gpio0 22 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_WLAN>;
 		};
 
 		sw_ota: sw_ota {
 			label = "OTA Button";
-			gpios = <&gpio0 23 1>;
+			gpios = <&gpio0 23 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_POWER>;
 		};
+	};
+
+	longpress: longpress {
+		compatible = "zephyr,input-longpress";
+		input = <&buttons>;
+		input-codes = <INPUT_KEY_POWER>;
+		short-codes = <INPUT_KEY_F1>;
+		long-codes = <INPUT_KEY_F2>;
+		long-delay-ms = <3000>;
+	};
+
+	pic_gpios {
+		compatible = "gpio-leds";
 
 		pic_rst: pic_rst {
 			label = "PIC Reset";

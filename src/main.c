@@ -5,7 +5,6 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_DBG);
 #include <zephyr/app_version.h>
 #include <zephyr/device.h>
 #include <zephyr/dfu/mcuboot.h>
-#include <zephyr/drivers/gpio.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/net/http/server.h>
@@ -26,18 +25,12 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_DBG);
 #ifdef CONFIG_BOOTLOADER_MCUBOOT
 #include "ota.h"
 #endif
-#include "ota_button.h"
 #include "pic_uart.h"
 #include "sesame_syslog.h"
 #include "time_util.h"
 #include "watchdog_mon.h"
 
 K_MSGQ_DEFINE(ctrl_queue, sizeof(ctrl_msg_t), 8, 4);
-
-#if DT_NODE_EXISTS(DT_NODELABEL(sw_wifi))
-static const struct gpio_dt_spec wifi_button =
-    GPIO_DT_SPEC_GET(DT_NODELABEL(sw_wifi), gpios);
-#endif
 
 extern char __sram1_bss_start[];
 extern char __sram1_bss_end[];
@@ -47,16 +40,6 @@ static int zero_sram1_bss(void) {
     return 0;
 }
 SYS_INIT(zero_sram1_bss, PRE_KERNEL_1, 0);
-#endif
-
-#if DT_NODE_EXISTS(DT_NODELABEL(sw_wifi))
-static struct gpio_callback wifi_button_cb_data;
-
-static void wifi_button_pressed(const struct device* dev,
-                                struct gpio_callback* cb, uint32_t pins) {
-    ctrl_msg_t msg = {.type = CTRL_MSG_WIFI_BUTTON};
-    k_msgq_put(&ctrl_queue, &msg, K_NO_WAIT);
-}
 #endif
 
 struct mcuboot_info g_mcuboot_info;
@@ -126,18 +109,6 @@ int main(void) {
 #endif
 
     http_server_start();
-
-#if DT_NODE_EXISTS(DT_NODELABEL(sw_wifi))
-    if (gpio_is_ready_dt(&wifi_button)) {
-        gpio_pin_configure_dt(&wifi_button, GPIO_INPUT | GPIO_PULL_UP);
-        gpio_pin_interrupt_configure_dt(&wifi_button, GPIO_INT_EDGE_TO_ACTIVE);
-        gpio_init_callback(&wifi_button_cb_data, wifi_button_pressed,
-                           BIT(wifi_button.pin));
-        gpio_add_callback(wifi_button.port, &wifi_button_cb_data);
-    }
-
-#endif
-    ota_button_init();
     LOG_INF("System ready");
 
 #ifdef CONFIG_CHIP
