@@ -186,6 +186,16 @@ def send_upgrade_request(hostname, url):
         headers={"Content-Type": "application/protobuf"},
         timeout=10,
     )
+    if r.status_code == 409:
+        detail = ""
+        try:
+            detail = r.json().get("error", "")
+        except Exception:
+            detail = r.text.strip()
+        raise RuntimeError(
+            f"HTTP 409 Conflict: {detail or 'Running image is not confirmed'}. "
+            f"Run 'uv run tools/ota.py promote {hostname}' first."
+        )
     r.raise_for_status()
     return r.status_code
 
@@ -245,6 +255,17 @@ def cmd_upgrade(args):
         print(f"  Current: {pre_info['version']}")
         print(f"  Slot:    {pre_info.get('slot', '?')}")
         print(f"  Confirmed: {pre_info.get('confirmed', '?')}")
+        if pre_info.get("confirmed") is False and pre_info.get("slot") in (0, 1):
+            print(
+                f"\n  ✗ Device is running an unconfirmed test image (slot {pre_info['slot']})."
+            )
+            print(
+                "    MCUboot keeps the previous confirmed image in the other slot as fallback."
+            )
+            print(
+                f"    Promote first before upgrading: uv run tools/ota.py promote {hostname}"
+            )
+            sys.exit(1)
         if pre_info["version"] == target_version:
             print(f"\n  ⚠ Device already running target version {target_version}")
             if not args.force:

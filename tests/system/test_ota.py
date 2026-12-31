@@ -111,6 +111,17 @@ def test_ota(hardware_device, openocd):
         ctrl_v4 = wait_for_ip(logs, step_start, "v4")
         print(f"Booted Image B (test mode) from slot 1; fresh IPv4={ctrl_v4}")
 
+        # Verify OTA over an unconfirmed test image is rejected with 409 Conflict
+        resp = requests.post(
+            f"http://{ctrl_v4}/fwupgrade",
+            data=req.SerializeToString(),
+            headers={"Content-Type": "application/protobuf"},
+            timeout=5,
+        )
+        assert (
+            resp.status_code == 409
+        ), f"Expected 409 Conflict for /fwupgrade on unconfirmed test image, got {resp.status_code}: {resp.text}"
+
         # Step 3: Promote Image B and Reboot (over IPv4)
         print("\n[Step 3] Promoting Image B and rebooting (over IPv4)...")
         resp = requests.post(f"http://{ctrl_v4}/promote", timeout=5)

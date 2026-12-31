@@ -261,6 +261,24 @@ static int fwupgrade_handler(struct http_client_ctx* client,
                              const struct http_request_ctx* req,
                              struct http_response_ctx* res, void* user_data) {
     if (status == HTTP_SERVER_REQUEST_DATA_FINAL) {
+        diag_record_http_activity();
+#ifdef CONFIG_BOOTLOADER_MCUBOOT
+        if (!my_boot_is_img_confirmed()) {
+            static const char err_body[] =
+                "{\"error\":\"Running image is not confirmed; promote before "
+                "upgrading\"}\n";
+            static const struct http_header headers[] = {
+                {.name = "Content-Type", .value = "application/json"}};
+            LOG_WRN("Rejecting /fwupgrade: running image is not confirmed");
+            res->status = HTTP_409_CONFLICT;
+            res->headers = headers;
+            res->header_count = 1;
+            res->body = (const uint8_t*)err_body;
+            res->body_len = sizeof(err_body) - 1;
+            res->final_chunk = true;
+            return 0;
+        }
+#endif
         res->status = handle_cfg_request(req, CTRL_MSG_OTA_UPGRADE,
                                          &FirmwareUpgradeFetchRequest_msg);
         res->body_len = 0;
