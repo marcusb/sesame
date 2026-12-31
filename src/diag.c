@@ -36,6 +36,15 @@
 #endif
 #endif
 
+#if defined(CONFIG_SYS_HEAP_RUNTIME_STATS) && \
+    defined(CONFIG_COMMON_LIBC_MALLOC) &&     \
+    defined(CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE)
+#if CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE != 0
+#include <sys_malloc.h>
+#define DIAG_HAVE_LIBC_HEAP 1
+#endif
+#endif
+
 #if defined(CONFIG_NETWORKING)
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net_buf.h>
@@ -489,6 +498,18 @@ static void sample_runtime_stats(struct diag_record* rec,
     }
 #endif
 
+#if defined(DIAG_HAVE_LIBC_HEAP)
+    if (!k_is_in_isr()) {
+        struct sys_memory_stats libc_stats;
+        if (malloc_runtime_stats_get(&libc_stats) == 0) {
+            rec->libc_heap_free = (uint32_t)libc_stats.free_bytes;
+            rec->libc_heap_allocated = (uint32_t)libc_stats.allocated_bytes;
+            rec->libc_heap_max_allocated =
+                (uint32_t)libc_stats.max_allocated_bytes;
+        }
+    }
+#endif
+
 #if defined(DIAG_HAVE_NET_POOLS)
     struct k_mem_slab* rx_slab = NULL;
     struct k_mem_slab* tx_slab = NULL;
@@ -809,6 +830,9 @@ struct diag_prev_boot_json {
     uint32_t wdt_expected_mask;
     uint32_t heap_free;
     uint32_t heap_allocated;
+    uint32_t libc_heap_free;
+    uint32_t libc_heap_allocated;
+    uint32_t libc_heap_max_allocated;
     uint16_t net_pkt_rx_free;
     uint16_t net_pkt_tx_free;
     uint16_t net_buf_rx_free;
@@ -822,6 +846,7 @@ struct diag_root_json {
     const char* reset_cause;
     uint32_t reset_cause_raw;
     struct diag_heap_json heap;
+    struct diag_heap_json libc_heap;
     struct diag_net_buf_json net_buffers;
     struct diag_network_json network;
     struct diag_wdt_json watchdog;
@@ -938,6 +963,12 @@ static const struct json_obj_descr diag_prev_boot_json_descr[] = {
     JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, heap_free, JSON_TOK_UINT),
     JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, heap_allocated,
                         JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, libc_heap_free,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, libc_heap_allocated,
+                        JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, libc_heap_max_allocated,
+                        JSON_TOK_UINT),
     JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_pkt_rx_free,
                         JSON_TOK_UINT),
     JSON_OBJ_DESCR_PRIM(struct diag_prev_boot_json, net_pkt_tx_free,
@@ -955,6 +986,8 @@ static const struct json_obj_descr diag_root_wifi_json_descr[] = {
     JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause, JSON_TOK_STRING),
     JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause_raw, JSON_TOK_UINT),
     JSON_OBJ_DESCR_OBJECT(struct diag_root_json, heap, diag_heap_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, libc_heap,
+                          diag_heap_json_descr),
     JSON_OBJ_DESCR_OBJECT(struct diag_root_json, net_buffers,
                           diag_net_buf_json_descr),
     JSON_OBJ_DESCR_OBJECT(struct diag_root_json, network,
@@ -973,6 +1006,8 @@ static const struct json_obj_descr diag_root_no_wifi_json_descr[] = {
     JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause, JSON_TOK_STRING),
     JSON_OBJ_DESCR_PRIM(struct diag_root_json, reset_cause_raw, JSON_TOK_UINT),
     JSON_OBJ_DESCR_OBJECT(struct diag_root_json, heap, diag_heap_json_descr),
+    JSON_OBJ_DESCR_OBJECT(struct diag_root_json, libc_heap,
+                          diag_heap_json_descr),
     JSON_OBJ_DESCR_OBJECT(struct diag_root_json, net_buffers,
                           diag_net_buf_json_descr),
     JSON_OBJ_DESCR_OBJECT(struct diag_root_json, network,
@@ -1030,6 +1065,10 @@ size_t diag_format_json(char* buf, size_t buf_size,
     root.heap.free = in->live.heap_free;
     root.heap.allocated = in->live.heap_allocated;
     root.heap.max_allocated = in->live.heap_max_allocated;
+
+    root.libc_heap.free = in->live.libc_heap_free;
+    root.libc_heap.allocated = in->live.libc_heap_allocated;
+    root.libc_heap.max_allocated = in->live.libc_heap_max_allocated;
 
     root.net_buffers.pkt_rx_free = in->live.net_pkt_rx_free;
     root.net_buffers.pkt_tx_free = in->live.net_pkt_tx_free;
@@ -1098,6 +1137,9 @@ size_t diag_format_json(char* buf, size_t buf_size,
         root.previous_boot.wdt_expected_mask = p->wdt_expected_mask;
         root.previous_boot.heap_free = p->heap_free;
         root.previous_boot.heap_allocated = p->heap_allocated;
+        root.previous_boot.libc_heap_free = p->libc_heap_free;
+        root.previous_boot.libc_heap_allocated = p->libc_heap_allocated;
+        root.previous_boot.libc_heap_max_allocated = p->libc_heap_max_allocated;
         root.previous_boot.net_pkt_rx_free = p->net_pkt_rx_free;
         root.previous_boot.net_pkt_tx_free = p->net_pkt_tx_free;
         root.previous_boot.net_buf_rx_free = p->net_buf_rx_free;

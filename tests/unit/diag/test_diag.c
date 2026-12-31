@@ -377,6 +377,7 @@ struct parsed_diag_no_prev {
     const char* reset_cause;
     uint32_t reset_cause_raw;
     struct parsed_heap heap;
+    struct parsed_heap libc_heap;
     struct parsed_net_buffers net_buffers;
     struct parsed_network network;
     struct parsed_watchdog watchdog;
@@ -450,6 +451,8 @@ static const struct json_obj_descr parsed_diag_no_prev_descr[] = {
     JSON_OBJ_DESCR_PRIM(struct parsed_diag_no_prev, reset_cause_raw,
                         JSON_TOK_UINT),
     JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, heap, parsed_heap_descr),
+    JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, libc_heap,
+                          parsed_heap_descr),
     JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, net_buffers,
                           parsed_net_buf_descr),
     JSON_OBJ_DESCR_OBJECT(struct parsed_diag_no_prev, network,
@@ -479,6 +482,9 @@ ZTEST(diag_suite, test_format_json_with_and_without_prev_boot) {
     in.live.heap_free = 40000;
     in.live.heap_allocated = 12000;
     in.live.heap_max_allocated = 18000;
+    in.live.libc_heap_free = 25000;
+    in.live.libc_heap_allocated = 15000;
+    in.live.libc_heap_max_allocated = 22000;
     in.live.net_pkt_rx_free = 30;
     in.live.net_pkt_tx_free = 31;
     in.live.net_buf_rx_free = 120;
@@ -525,6 +531,9 @@ ZTEST(diag_suite, test_format_json_with_and_without_prev_boot) {
     zassert_equal(parsed.heap.free, 40000);
     zassert_equal(parsed.heap.allocated, 12000);
     zassert_equal(parsed.heap.max_allocated, 18000);
+    zassert_equal(parsed.libc_heap.free, 25000);
+    zassert_equal(parsed.libc_heap.allocated, 15000);
+    zassert_equal(parsed.libc_heap.max_allocated, 22000);
     zassert_equal(parsed.net_buffers.pkt_rx_free, 30);
     zassert_equal(parsed.net_buffers.pkt_tx_free, 31);
     zassert_equal(parsed.net_buffers.buf_rx_free, 120);

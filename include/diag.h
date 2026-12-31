@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define DIAG_MAGIC 0x44494147U /* 'DIAG' */
-#define DIAG_VERSION 1U
+#define DIAG_VERSION 2U
 #define DIAG_RETAINED_OFFSET 0x100U
 #define DIAG_RETAINED_MAX_SIZE 768U
 #define DIAG_LOG_TAIL_SIZE 512U
@@ -62,6 +62,10 @@ struct diag_record {
     uint32_t heap_free;
     uint32_t heap_allocated;
     uint32_t heap_max_allocated;
+
+    uint32_t libc_heap_free;
+    uint32_t libc_heap_allocated;
+    uint32_t libc_heap_max_allocated;
 
     uint16_t net_pkt_rx_free;
     uint16_t net_pkt_tx_free;

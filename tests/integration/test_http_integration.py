@@ -38,6 +38,11 @@ def test_http_diag(zephyr_app):
     assert "heap" in data
     assert data["heap"]["free"] > 0
 
+    assert "libc_heap" in data
+    assert isinstance(data["libc_heap"]["free"], int) and data["libc_heap"]["free"] >= 0
+    assert isinstance(data["libc_heap"]["allocated"], int) and data["libc_heap"]["allocated"] >= 0
+    assert data["libc_heap"]["max_allocated"] >= data["libc_heap"]["allocated"]
+
     assert "net_buffers" in data
     assert data["net_buffers"]["pkt_rx_free"] > 0
     assert data["net_buffers"]["buf_rx_free"] > 0
