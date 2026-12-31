@@ -21,13 +21,16 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
+import requests
 from ota_fixture import (  # noqa: E402
     get_system_test_versions,
     semihosting_keepalive,
     wait_for_boot,
+    wait_for_ip,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -254,6 +257,65 @@ def test_matter_ota(hardware_device, openocd, matter, fabric_admin):
         print(
             "\nMatter OTA complete: device rebooted into the new test image from slot 1."
         )
+
+        # sesame_test stores Matter fabrics in in-RAM sim_flash, so after reboot
+        # the device comes up uncommissioned with its commissioning window open.
+        # Re-commission it and establish a Matter subscription so
+        # OnSubscriptionEstablished auto-promotes the test image.
+        ctrl_v4 = wait_for_ip(logs, step_start, "v4", timeout=60)
+        deadline = time.time() + 30
+        new_pairing_code = None
+        while time.time() < deadline:
+            if any(
+                "Commissioning window opened successfully" in line
+                for line in logs[step_start:]
+            ):
+                new_pairing_code = _find_pairing_code(logs[step_start:])
+                if new_pairing_code:
+                    break
+            time.sleep(0.2)
+        assert new_pairing_code, "Post-reboot commissioning window did not open"
+
+        new_parser = matter["SetupPayload"]()
+        new_parser.ParseManualPairingCode(new_pairing_code)
+        new_pin = int(new_parser.attributes["SetUpPINCode"])
+        new_disc = int(new_parser.attributes["Short discriminator"])
+
+        controller.ExpireSessions(REQUESTOR_NODE_ID)
+        print(
+            f"\n[Step 6] Re-commissioning and subscribing to {ctrl_v4} to trigger auto-promote..."
+        )
+
+        async def recommission_and_subscribe():
+            await controller.CommissionOnNetwork(
+                nodeId=REQUESTOR_NODE_ID,
+                setupPinCode=new_pin,
+                filterType=DiscoveryFilterType.SHORT_DISCRIMINATOR,
+                filter=new_disc,
+            )
+            sub = await controller.ReadAttribute(
+                REQUESTOR_NODE_ID,
+                [(0, Clusters.BasicInformation.Attributes.SoftwareVersionString)],
+                reportInterval=(0, 5),
+            )
+            sub.Shutdown()
+
+        asyncio.run(recommission_and_subscribe())
+
+        deadline = time.time() + 15
+        promoted = False
+        while time.time() < deadline:
+            r = requests.get(f"http://{ctrl_v4}/version", timeout=5)
+            assert r.status_code == 200
+            ver_info = r.json()
+            if ver_info.get("confirmed") is True:
+                assert ver_info.get("slot") == 1
+                promoted = True
+                break
+            time.sleep(0.5)
+
+        assert promoted, "Test image was not auto-promoted after Matter subscription"
+        print("Auto-promote verified via /version (confirmed=true)!")
 
     finally:
         if provider is not None:

@@ -2,6 +2,8 @@
 #include <app-common/zap-generated/attributes/Accessors.h>
 #include <app-common/zap-generated/ids/Attributes.h>
 #include <app-common/zap-generated/ids/Clusters.h>
+#include <app/InteractionModelEngine.h>
+#include <app/ReadHandler.h>
 #include <app/clusters/network-commissioning/CodegenInstance.h>
 #include <app/clusters/window-covering-server/CodegenIntegration.h>
 #include <app/clusters/window-covering-server/WindowCoveringCluster.h>
@@ -23,6 +25,9 @@
 
 extern "C" {
 #include "network.h"
+#ifdef CONFIG_BOOTLOADER_MCUBOOT
+#include "ota.h"
+#endif
 }
 
 LOG_MODULE_REGISTER(matter_task, LOG_LEVEL_INF);
@@ -78,6 +83,32 @@ class SesameEthernetDriver final
 
 chip::app::Clusters::NetworkCommissioning::Instance
     sNetworkCommissioningInstance(0, &SesameEthernetDriver::Instance());
+
+class SesameReadCallback final
+    : public chip::app::ReadHandler::ApplicationCallback {
+   public:
+    void OnSubscriptionEstablished(
+        chip::app::ReadHandler& aReadHandler) override {
+        ARG_UNUSED(aReadHandler);
+#ifdef CONFIG_BOOTLOADER_MCUBOOT
+        if (!mPromoted && ota_status == OTA_STATUS_TESTING &&
+            !my_boot_is_img_confirmed()) {
+            ctrl_msg_t msg = {};
+            msg.type = CTRL_MSG_OTA_PROMOTE;
+            if (k_msgq_put(&ctrl_queue, &msg, K_NO_WAIT) == 0) {
+                mPromoted = true;
+                LOG_INF(
+                    "Matter subscription established; promoting test image");
+            }
+        }
+#endif
+    }
+
+   private:
+    bool mPromoted = false;
+};
+
+static SesameReadCallback sReadCallback;
 
 }  // namespace
 
@@ -147,6 +178,8 @@ extern "C" void matter_task_start(void) {
     chip::DeviceLayer::SetDeviceInfoProvider(&gExampleDeviceInfoProvider);
 
     (void)chip::Server::GetInstance().Init(initParams);
+    chip::app::InteractionModelEngine::GetInstance()
+        ->RegisterReadHandlerAppCallback(&sReadCallback);
 
     CHIP_ERROR netErr = sNetworkCommissioningInstance.Init();
     if (netErr != CHIP_NO_ERROR) {
