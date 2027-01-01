@@ -331,40 +331,8 @@ add_custom_target(test_integration
     COMMENT "Running integration tests"
 )
 
-add_custom_target(test_system
-    COMMAND echo "System tests not implemented yet"
-    COMMENT "Running system tests"
-)
-
-add_custom_target(test_all
-    DEPENDS test_unit test_integration test_system
-    COMMENT "Running all tests"
-)
-
-# Automatically build sesame_test target alongside the main hardware target
 if(NOT CONFIG_BOARD_NATIVE_SIM)
     get_filename_component(BIN_DIR_NAME ${CMAKE_BINARY_DIR} NAME)
-
-    if(NOT "${BIN_DIR_NAME}" STREQUAL "sesame_test")
-        if("${BIN_DIR_NAME}" STREQUAL "sesame")
-            set(SESAME_TEST_OUTDIR ${CMAKE_BINARY_DIR}/../sesame_test)
-        else()
-            set(SESAME_TEST_OUTDIR ${CMAKE_BINARY_DIR}/sesame_test)
-        endif()
-        get_filename_component(SESAME_TEST_OUTDIR ${SESAME_TEST_OUTDIR} ABSOLUTE)
-
-        include(ExternalProject)
-        ExternalProject_Add(
-            sesame_test_build
-            SOURCE_DIR ${CMAKE_SOURCE_DIR}
-            BINARY_DIR ${SESAME_TEST_OUTDIR}
-            CONFIGURE_COMMAND west build -b genie_idcm/88mw320/cpu0 -d ${SESAME_TEST_OUTDIR} ${CMAKE_SOURCE_DIR}
-            BUILD_COMMAND ""
-            INSTALL_COMMAND ""
-            BUILD_ALWAYS TRUE
-        )
-        add_dependencies(test_system sesame_test_build)
-    endif()
 
     # When building the on-device system test firmware, also produce the OTA
     # update images (B and C) and the Matter/BDX container for B so the system
